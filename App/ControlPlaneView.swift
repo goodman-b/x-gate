@@ -149,6 +149,7 @@ struct ControlPlaneView: View {
     @ObservedObject var settings: FilterSettings
     @ObservedObject var telemetry: TelemetryStore
     @ObservedObject var listsManager: FilterListsManager
+    @ObservedObject var topicLists: TopicListsManager
     @ObservedObject var slopBrain: SlopBrain
     @ObservedObject var feedCurator: FeedCurator
     let videoDownloader: VideoDownloader
@@ -686,10 +687,192 @@ struct ControlPlaneView: View {
     // MARK: - Lists
 
     @State private var showAddList = false
+    @State private var listsSegment = "Follow Lists"
+    @State private var discoverTopic = ""
+    @State private var newListName = ""
+    @State private var newListHandle = ""
+    @State private var listAddHandles: [String: String] = [:]
 
     private var listsTab: some View {
         ScrollView {
             VStack(spacing: 14) {
+                Picker("Lists", selection: $listsSegment) {
+                    Text("Follow Lists").tag("Follow Lists")
+                    Text("Ad Blocklists").tag("Ad Blocklists")
+                }
+                .pickerStyle(.segmented)
+                if listsSegment == "Follow Lists" {
+                    followListsView
+                } else {
+                    adBlocklistsView
+                }
+            }
+            .padding(16)
+            .padding(.bottom, 32)
+        }
+        .background(Color.black)
+        .sheet(isPresented: $showAddList) { AddCustomListSheet(listsManager: listsManager) }
+    }
+
+    private var followListsView: some View {
+        VStack(spacing: 14) {
+            CardSection(title: "Discover Accounts by Topic", icon: "magnifyingglass") {
+                TextField("Topic (e.g. local LLMs, SwiftUI, robotics)", text: $discoverTopic)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                HStack(spacing: 10) {
+                    Button {
+                        if let url = topicLists.searchURLForTopic(discoverTopic) { onOpenURL(url); dismiss() }
+                    } label: {
+                        Label("Scan X Search", systemImage: "magnifyingglass")
+                            .font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 38)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(topicLists.searchURLForTopic(discoverTopic) == nil)
+                    Button {
+                        let muted = settings.mutedHandlesText.components(separatedBy: CharacterSet(charactersIn: ",\n"))
+                            + settings.mutedRules.filter { $0.kind == .author }.map(\.pattern)
+                        topicLists.discoverAccounts(for: discoverTopic, from: settings.feedBuffer,
+                                                    blockedEvents: settings.recentEvents, mutedHandles: muted)
+                    } label: {
+                        Label("Find Accounts", systemImage: "person.2.wave.2")
+                            .font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 38)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(discoverTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if !topicLists.suggestions.isEmpty && topicLists.suggestions.allSatisfy({ $0.matchedTerms.isEmpty }) && !topicLists.lastDiscoveryTopic.isEmpty {
+                    Text("No exact keyword matches in collected posts — showing top clean high-signal authors. Tap Scan X Search first to collect posts on this topic.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if !topicLists.suggestions.isEmpty {
+                    Text("Suggested Accounts").font(.subheadline.bold()).foregroundStyle(.white)
+                    ForEach(topicLists.suggestions) { suggestion in
+                        suggestionCard(suggestion)
+                    }
+                }
+            }
+            CardSection(title: "My Follow Lists", icon: "person.2") {
+                TextField("New list name", text: $newListName).textFieldStyle(.roundedBorder)
+                HStack(spacing: 8) {
+                    TextField("@handle (optional)", text: $newListHandle)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                    Button("+ New List") {
+                        let name = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty else { return }
+                        _ = topicLists.createList(name: name, topic: discoverTopic,
+                                                  handles: newListHandle.isEmpty ? [] : [newListHandle])
+                        newListName = ""; newListHandle = ""
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(newListName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if topicLists.lists.isEmpty {
+                    Text("No follow lists yet").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(topicLists.lists) { list in
+                    followListCard(list)
+                }
+            }
+        }
+    }
+
+    private func suggestionCard(_ suggestion: AccountSuggestion) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("@\(suggestion.handle)").font(.subheadline.bold()).foregroundStyle(.white)
+                if !suggestion.displayName.isEmpty { Text(suggestion.displayName).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                Spacer()
+                Text(String(format: "%.1f", suggestion.signalScore)).font(.caption2.bold()).monospacedDigit()
+                    .padding(.horizontal, 7).padding(.vertical, 3).background(Color.blue.opacity(0.15), in: Capsule()).foregroundStyle(.blue)
+            }
+            if !suggestion.bio.isEmpty { Text(suggestion.bio).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            if !suggestion.matchedTerms.isEmpty {
+                Text("Matches: \(suggestion.matchedTerms.joined(separator: ", "))").font(.caption2).foregroundStyle(.teal)
+            }
+            if !suggestion.sampleText.isEmpty { Text(suggestion.sampleText).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            HStack(spacing: 8) {
+                if let url = topicLists.profileURL(for: suggestion.handle) {
+                    Button { onOpenURL(url); dismiss() } label: { Text("Profile").font(.caption.bold()).frame(minWidth: 64, minHeight: 30) }
+                        .buttonStyle(.bordered)
+                }
+                Menu {
+                    if topicLists.lists.isEmpty {
+                        Button("+ New list for \(topicLists.lastDiscoveryTopic.isEmpty ? "topic" : topicLists.lastDiscoveryTopic)") {
+                            let list = topicLists.createList(name: topicLists.lastDiscoveryTopic.isEmpty ? "Follow List" : topicLists.lastDiscoveryTopic, topic: topicLists.lastDiscoveryTopic, handles: [suggestion.handle])
+                            _ = list
+                        }
+                    } else {
+                        ForEach(topicLists.lists) { list in
+                            Button(list.name) { topicLists.addHandle(suggestion.handle, to: list.id) }
+                        }
+                        Divider()
+                        Button("+ New list for \(topicLists.lastDiscoveryTopic.isEmpty ? "topic" : topicLists.lastDiscoveryTopic)") {
+                            _ = topicLists.createList(name: topicLists.lastDiscoveryTopic.isEmpty ? "Follow List" : topicLists.lastDiscoveryTopic, topic: topicLists.lastDiscoveryTopic, handles: [suggestion.handle])
+                        }
+                    }
+                } label: {
+                    Text("+ Add").font(.caption.bold()).frame(minWidth: 64, minHeight: 30)
+                }
+                .buttonStyle(.borderedProminent)
+                Spacer()
+                Text("\(suggestion.organicCount) posts").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
+    }
+
+    private func followListCard(_ list: TopicFollowList) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(list.name).font(.subheadline.bold()).foregroundStyle(.white)
+                Text("\(list.handles.count) accounts").font(.caption2.bold())
+                    .padding(.horizontal, 7).padding(.vertical, 3).background(Color.blue.opacity(0.15), in: Capsule()).foregroundStyle(.blue)
+                Spacer()
+                Button(role: .destructive) { topicLists.deleteList(id: list.id) } label: {
+                    Image(systemName: "trash").font(.caption.bold())
+                }
+            }
+            if !list.handles.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(list.handles, id: \.self) { handle in
+                            HStack(spacing: 4) {
+                                Text("@\(handle)").font(.caption.bold()).foregroundStyle(.white)
+                                Button { topicLists.removeHandle(handle, from: list.id) } label: {
+                                    Image(systemName: "xmark").font(.caption2.bold()).foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.horizontal, 9).padding(.vertical, 6)
+                            .background(Color.white.opacity(0.08), in: Capsule())
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                TextField("+ @handle", text: Binding(get: { listAddHandles[list.id] ?? "" }, set: { listAddHandles[list.id] = $0 }))
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                Button("Add") {
+                    if let value = listAddHandles[list.id], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        topicLists.addHandle(value, to: list.id); listAddHandles[list.id] = ""
+                    }
+                }.buttonStyle(.bordered)
+            }
+            Button {
+                if let url = topicLists.liveFeedURL(for: list) { onOpenURL(url); dismiss() }
+            } label: {
+                Label("Open Live Feed", systemImage: "play.fill")
+                    .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 42)
+            }
+            .buttonStyle(.borderedProminent).tint(.blue)
+            .disabled(topicLists.liveFeedURL(for: list) == nil)
+        }
+        .padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
+    }
+
+    private var adBlocklistsView: some View {
+        VStack(spacing: 14) {
                 CardSection(title: "Protection Status", icon: "shield.checkered") {
                     HStack(spacing: 12) {
                         Image(systemName: "bolt.horizontal.circle.fill").font(.title2).foregroundStyle(.blue)
@@ -765,9 +948,6 @@ struct ControlPlaneView: View {
             }
             .padding(16)
             .padding(.bottom, 32)
-        }
-        .background(Color.black)
-        .sheet(isPresented: $showAddList) { AddCustomListSheet(listsManager: listsManager) }
     }
 
     private func listCard(_ sub: FilterListSubscription, isCustom: Bool = false) -> some View {
@@ -974,6 +1154,15 @@ struct ControlPlaneView: View {
     private var digestTab: some View {
         ScrollView {
             VStack(spacing: 14) {
+                CardSection(title: "Digest Engine", icon: "sparkles") {
+                    HStack(spacing: 8) {
+                        Text(feedCurator.activeEngineLabel.isEmpty ? "Not run yet" : feedCurator.activeEngineLabel)
+                            .font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Color.blue.opacity(0.15), in: Capsule()).foregroundStyle(.blue)
+                        Text("Digest curates the Home/Search posts you have scrolled using your selected AI Brain engine.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 CardSection(title: "Topics", icon: "tag") {
                     TextEditor(text: $settings.curatorTopicsText).frame(minHeight: 60)
                         .padding(8).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 10))

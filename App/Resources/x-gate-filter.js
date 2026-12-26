@@ -736,8 +736,9 @@
         button.style.cssText = "position:absolute;right:60px;top:50%;transform:translateY(-50%);width:26px;height:26px;min-width:26px;min-height:26px;padding:0;margin:0;border:1px solid rgba(255,255,255,0.45);border-radius:999px;background:rgba(255,255,255,0.06);color:rgba(255,255,255,0.45);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:2;opacity:0.75;vertical-align:middle;font-size:13px;line-height:1;";
         var position = window.getComputedStyle ? window.getComputedStyle(parent).position : parent.style.position;
         if (!position || position === "static") parent.style.position = "relative";
-        button.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
-        button.addEventListener("touchstart", function (e) { e.stopPropagation(); });
+        ["touchstart", "pointerdown", "pointerup", "touchend", "mousedown", "mouseup"].forEach(function (type) {
+          button.addEventListener(type, function (e) { e.stopPropagation(); e.stopImmediatePropagation(); });
+        });
         button.addEventListener("click", function (e) {
           e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
           try { button.style.opacity = "1"; if (typeof setTimeout === "function") setTimeout(function () { try { button.style.opacity = "0.75"; } catch (_) {} }, 150); } catch (_) {}
@@ -770,8 +771,9 @@
         button.style.cssText = "position:absolute;right:30px;top:50%;transform:translateY(-50%);width:26px;height:26px;min-width:26px;min-height:26px;padding:0;margin:0;border:1px solid rgba(255,255,255,0.45);border-radius:999px;background:rgba(255,255,255,0.06);color:rgba(255,255,255,0.45);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:2;opacity:0.75;vertical-align:middle;";
         var position = window.getComputedStyle ? window.getComputedStyle(parent).position : parent.style.position;
         if (!position || position === "static") parent.style.position = "relative";
-        button.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
-        button.addEventListener("touchstart", function (e) { e.stopPropagation(); });
+        ["touchstart", "pointerdown", "pointerup", "touchend", "mousedown", "mouseup"].forEach(function (type) {
+          button.addEventListener(type, function (e) { e.stopPropagation(); e.stopImmediatePropagation(); });
+        });
         button.addEventListener("click", function (e) {
           e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
           postMessage({ type: "quickBlockPost", post: post });

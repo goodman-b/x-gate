@@ -10,6 +10,7 @@ struct ContentView: View {
     @StateObject private var slopBrain = SlopBrain()
     @StateObject private var feedCurator = FeedCurator()
     @StateObject private var listsManager = FilterListsManager()
+    @StateObject private var topicLists = TopicListsManager()
     @StateObject private var videoDownloader = VideoDownloader()
     @State private var activeSheet: ActiveSheet?
     @State private var reloadTrigger = 0
@@ -22,6 +23,7 @@ struct ContentView: View {
     @State private var capsuleDragStart: CGSize = .zero
     @State private var activePost: ActivePostContext? = nil
     @State private var hidePostID: String? = nil
+    @State private var fallbackShareTask: Task<Void, Never>? = nil
 
     enum ActiveSheet: Identifiable {
         case controlPlane
@@ -159,11 +161,18 @@ struct ContentView: View {
         }
         .animation(.snappy(duration: 0.25), value: videoDownloader.toastMessage)
         .onChange(of: videoDownloader.fallbackShareURL) { _, url in
+            fallbackShareTask?.cancel()
+            fallbackShareTask = nil
             guard let url else { return }
-            Task {
+            fallbackShareTask = Task {
                 try? await Task.sleep(for: .seconds(0.35))
+                guard !Task.isCancelled else { return }
                 activeSheet = .share(url)
             }
+        }
+        .onChange(of: activeSheet) { _, _ in
+            fallbackShareTask?.cancel()
+            fallbackShareTask = nil
         }
         .task {
             slopBrain.refreshAppleIntelligenceStatus()
@@ -176,7 +185,7 @@ struct ContentView: View {
         .sheet(item: $activeSheet, onDismiss: { videoDownloader.fallbackShareURL = nil }) { sheet in
             switch sheet {
             case .controlPlane:
-                ControlPlaneView(settings: settings, telemetry: telemetry, listsManager: listsManager, slopBrain: slopBrain, feedCurator: feedCurator, videoDownloader: videoDownloader,
+                ControlPlaneView(settings: settings, telemetry: telemetry, listsManager: listsManager, topicLists: topicLists, slopBrain: slopBrain, feedCurator: feedCurator, videoDownloader: videoDownloader,
                                  selectedTab: $selectedTab,
                                  reload: { reloadTrigger += 1 },
                                  onOpenURL: { url in navigateTarget = url })

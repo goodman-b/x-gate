@@ -13,7 +13,12 @@ final class VideoDownloader: ObservableObject {
     private var toastClearTask: Task<Void, Never>?
 
     func downloadAndSave(urlString: String, tweetId: String, handle: String, label: String, saveToPhotos: Bool = true) async {
-        guard !isDownloading else { return }
+        guard !isDownloading else {
+            toastIsError = false
+            toastMessage = "Download already in progress…"
+            scheduleToastClear(after: 2.0)
+            return
+        }
         toastClearTask?.cancel()
         toastClearTask = nil
         fallbackShareURL = nil

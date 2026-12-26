@@ -88,6 +88,9 @@ struct XWebView: UIViewRepresentable {
         webView.scrollView.addSubview(refresh)
         context.coordinator.refreshControl = refresh
         context.coordinator.webView = webView
+        context.coordinator.canGoBackObservation = webView.observe(\.canGoBack, options: [.initial, .new]) { [weak coordinator = context.coordinator] wv, _ in
+            Task { @MainActor in coordinator?.reportCanGoBack(wv.canGoBack) }
+        }
         context.coordinator.lastReload = reloadTrigger
         if let homeURL = URL(string: "https://x.com/home") {
             webView.load(URLRequest(url: homeURL))
@@ -96,9 +99,10 @@ struct XWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        if let target = navigateTarget {
+        if let target = navigateTarget, context.coordinator.lastNavigateTarget != target {
+            context.coordinator.lastNavigateTarget = target
             Task { @MainActor in
-                if navigateTarget == target { navigateTarget = nil }
+                if navigateTarget == target { navigateTarget = nil; context.coordinator.lastNavigateTarget = nil }
             }
             if let host = target.host?.lowercased(), host == "x.com" || host.hasSuffix(".x.com") || host == "twitter.com" || host.hasSuffix(".twitter.com") {
                 let escaped = target.absoluteString.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
@@ -119,12 +123,7 @@ struct XWebView: UIViewRepresentable {
             context.coordinator.lastHomeTrigger = homeTrigger
             context.coordinator.handleHome()
         }
-        let newCanGoBack = webView.canGoBack
-        if context.coordinator.lastCanGoBack != newCanGoBack {
-            context.coordinator.lastCanGoBack = newCanGoBack
-            let callback = onCanGoBackChange
-            DispatchQueue.main.async { callback(newCanGoBack) }
-        }
+        context.coordinator.reportCanGoBack()
         if context.coordinator.lastRulesRevision != listsManager.rulesRevision {
             context.coordinator.lastRulesRevision = listsManager.rulesRevision
             let ucc = webView.configuration.userContentController
@@ -166,6 +165,8 @@ struct XWebView: UIViewRepresentable {
         var lastRulesRevision = -1
         var lastPushedRevision = -1
         var lastCanGoBack: Bool? = nil
+        var canGoBackObservation: NSKeyValueObservation?
+        var lastNavigateTarget: URL?
         init(settings: FilterSettings, telemetry: TelemetryStore, listsManager: FilterListsManager, slopBrain: SlopBrain, videoDownloader: VideoDownloader, onExternalLink: @escaping (URL) -> Void,
              onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void, onCanGoBackChange: @escaping (Bool) -> Void) {
             self.settings = settings
@@ -178,13 +179,20 @@ struct XWebView: UIViewRepresentable {
             self.onQuickBlockPost = onQuickBlockPost
             self.onCanGoBackChange = onCanGoBackChange
         }
-        private func reportCanGoBack() {
-            let newVal = webView?.canGoBack ?? false
+        func reportCanGoBack(_ value: Bool? = nil) {
+            let newVal = !popupWebViews.isEmpty || (value ?? webView?.canGoBack ?? false)
             guard newVal != lastCanGoBack else { return }
             lastCanGoBack = newVal
             DispatchQueue.main.async { self.onCanGoBackChange(newVal) }
         }
-        private func closeAllPopups() { while let top = popupWebViews.popLast() { top.removeFromSuperview(); top.superview?.removeFromSuperview() } }
+        private func removePopup(_ top: WKWebView) {
+            let container = top.superview
+            top.removeFromSuperview()
+            if let container, container !== webView, container !== webView?.superview {
+                container.removeFromSuperview()
+            }
+        }
+        private func closeAllPopups() { while let top = popupWebViews.popLast() { removePopup(top) }; reportCanGoBack() }
         func handleBack() {
             if !popupWebViews.isEmpty { closeTopPopup(); return }
             if let webView, webView.canGoBack { webView.goBack() } else if let home = URL(string: "https://x.com/home") { webView?.load(URLRequest(url: home)) }
@@ -346,18 +354,13 @@ struct XWebView: UIViewRepresentable {
         }
         private var popupWebViews: [WKWebView] = []
         @objc private func closeTopPopup() {
-            if let top = popupWebViews.popLast() {
-                top.superview?.removeFromSuperview()
-                top.removeFromSuperview()
-            }
+            if let top = popupWebViews.popLast() { removePopup(top) }
+            reportCanGoBack()
         }
         func webViewDidClose(_ webView: WKWebView) {
             popupWebViews.removeAll { $0 === webView }
-            if let container = webView.superview, container !== self.webView {
-                container.removeFromSuperview()
-            } else {
-                webView.removeFromSuperview()
-            }
+            removePopup(webView)
+            reportCanGoBack()
         }
         func isAllowedHost(_ url: URL) -> Bool {
             let host = url.host?.lowercased() ?? ""
@@ -374,7 +377,13 @@ struct XWebView: UIViewRepresentable {
             guard let url = navigationAction.request.url else { decisionHandler(.allow); return }
             if ["about", "data", "blob"].contains(url.scheme) { decisionHandler(.allow); return }
             guard url.scheme == "http" || url.scheme == "https" else { decisionHandler(.allow); return }
-            if url.host?.lowercased().hasSuffix("video.twimg.com") == true {
+            let host = url.host?.lowercased() ?? ""
+            if host == "video.twimg.com" || host.hasSuffix(".video.twimg.com") {
+                if webView !== self.webView {
+                    popupWebViews.removeAll { $0 === webView }
+                    removePopup(webView)
+                    reportCanGoBack()
+                }
                 decisionHandler(.cancel)
                 Task { @MainActor in await videoDownloader.downloadAndSave(urlString: url.absoluteString, tweetId: "", handle: "", label: "HD", saveToPhotos: true) }
                 return
@@ -419,6 +428,7 @@ struct XWebView: UIViewRepresentable {
                 ])
                 (webView.superview ?? webView).addSubview(container)
                 popupWebViews.append(child)
+                reportCanGoBack()
                 // Do NOT call child.load(...) here — WebKit natively loads navigationAction.request preserving window.opener & OAuth state.
                 return child
             }
