@@ -102,11 +102,12 @@ final class VideoDownloader: ObservableObject {
 
             if saveToPhotos {
                 do {
+                    var created = false
                     try await PHPhotoLibrary.shared().performChanges {
-                        guard let req = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: destURL) else {
-                            throw NSError(domain: "VideoDownloader", code: -1, userInfo: [NSLocalizedDescriptionKey: "Could not create Photos asset request"])
-                        }
-                        _ = req
+                        created = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: destURL) != nil
+                    }
+                    guard created else {
+                        throw NSError(domain: "VideoDownloader", code: -1, userInfo: [NSLocalizedDescriptionKey: "Could not create Photos asset request"])
                     }
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     toastMessage = "Saved \(displayLabel) video to Photos"
@@ -160,12 +161,12 @@ final class VideoDownloader: ObservableObject {
         }
     }
 
-    static func isAllowedHost(_ host: String?) -> Bool {
+    nonisolated static func isAllowedHost(_ host: String?) -> Bool {
         guard let host = host?.lowercased() else { return false }
         return host == "video.twimg.com" || host.hasSuffix(".video.twimg.com")
     }
 
-    private static func hasMP4Magic(at url: URL) -> Bool {
+    nonisolated private static func hasMP4Magic(at url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         do {
@@ -175,7 +176,7 @@ final class VideoDownloader: ObservableObject {
         } catch { return false }
     }
 
-    static func sanitized(_ value: String) -> String {
+    nonisolated static func sanitized(_ value: String) -> String {
         var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "@" })
         while trimmed.first == "." { trimmed = trimmed.dropFirst() }
         let cleaned = String(trimmed.map { character -> Character in

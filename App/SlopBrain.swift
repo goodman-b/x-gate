@@ -461,7 +461,7 @@ final class SlopBrain: ObservableObject {
         return alphanumericCount >= 25 && wordCount >= 2
     }
 
-    nonisolated static func verdictCacheKey(for tweetID: String, settings: FilterSettings) -> String {
+    static func verdictCacheKey(for tweetID: String, settings: FilterSettings) -> String {
         "\(tweetID)|\(settings.aiEngine.rawValue)|\(Int(settings.aiSlopThreshold * 100))"
     }
 

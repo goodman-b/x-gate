@@ -123,7 +123,7 @@ final class TopicListsManager: ObservableObject {
     }
 
     func liveFeedURL(for list: TopicFollowList) -> URL? {
-        let handles = Array(Self.normalize(list.handles).prefix(15))
+        let handles = Array(TopicFollowList.normalize(list.handles).prefix(15))
         guard !handles.isEmpty else { return nil }
         let query = "(" + handles.map { "from:\($0)" }.joined(separator: " OR ") + ")"
         var components = URLComponents(string: "https://x.com/search")
