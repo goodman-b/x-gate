@@ -1,0 +1,37 @@
+name: Build XGate IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Xcode version
+        run: xcodebuild -version
+      - name: Install XcodeGen
+        run: command -v xcodegen || brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Build (unsigned, Release, iphoneos)
+        run: |
+          xcodebuild -project XGate.xcodeproj -scheme XGate -configuration Release -sdk iphoneos -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" ARCHS=arm64 SYMROOT="$PWD/build" build
+      - name: Verify app bundle contains filter JS
+        run: |
+          ls -la build/Release-iphoneos/XGate.app
+          test -f build/Release-iphoneos/XGate.app/x-gate-filter.js
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/XGate.app Payload/
+          zip -qry XGate-unsigned.ipa Payload
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: XGate-unsigned
+          path: XGate-unsigned.ipa
+          retention-days: 1

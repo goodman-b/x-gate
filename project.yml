@@ -1,0 +1,36 @@
+name: XGate
+bundleIdPrefix: app.xgate
+configs:
+  Debug: debug
+  Release: release
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    PRODUCT_BUNDLE_IDENTIFIER: app.xgate.client
+    MARKETING_VERSION: "2.5.0"
+    CURRENT_PROJECT_VERSION: "25"
+targets:
+  XGate:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - App
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: "X Gate"
+        CFBundleShortVersionString: "2.5.0"
+        CFBundleVersion: "25"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSLocalNetworkUsageDescription: "X Gate connects to your local fleet judge or BYO AI server on LAN/Tailscale to classify slop and curate your feed."
+        NSPhotoLibraryAddUsageDescription: "X Gate saves downloaded videos directly to your Photos library."
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSAllowsArbitraryLoads: true

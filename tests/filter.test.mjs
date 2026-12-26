@@ -1,0 +1,717 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import path from "node:path";
+
+const require = createRequire(import.meta.url);
+const JS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../App/Resources/x-gate-filter.js");
+const api = require(JS);
+function idsOf(data) {
+  const out = [];
+  (function walk(x) {
+    if (Array.isArray(x)) x.forEach(walk);
+    else if (x && typeof x === "object") {
+      if (x.entryId || x.entry_id) out.push(x.entryId || x.entry_id);
+      Object.values(x).forEach(walk);
+    }
+  })(data);
+  return out;
+}
+const cursorsPreserved = (orig, filtered) =>
+  idsOf(orig).filter((i) => /^cursor/i.test(i)).every((i) => idsOf(filtered).includes(i));
+
+function tweetEntry(id, { text, handle, verified = false, retweet = false, reply = false, media = false } = {}) {
+  return { entryId: id, content: { entryType: "TimelineTimelineItem", itemContent: { __typename: "TimelineTweet", tweet_results: { result: {
+    __typename: "Tweet", rest_id: id, is_blue_verified: verified,
+    core: { user_results: { result: { __typename: "User", is_blue_verified: verified, core: { screen_name: handle } } } },
+    legacy: { full_text: text, ...(retweet ? { retweeted_status_result: { result: {} } } : {}), ...(reply ? { in_reply_to_status_id_str: "1" } : {}) },
+    ...(media ? { legacy: { full_text: text, extended_entities: { media_keys: ["x"] } } } : {})
+  } } } } };
+}
+function wrap(entries) { return { data: { home: { home_timeline_urt: { instructions: [{ entries }] } } } }; }
+
+// ---- inline anonymized fixtures (self-contained: no external files) ----
+function cursorEntry(id, cursorType) {
+  return { entryId: id, content: { __typename: "TimelineTimelineCursor", cursorType, value: cursorType === "Top" ? "TOPCURSOR" : "BOTTOMCURSOR" } };
+}
+function flagged(entry, key, value) { entry.content.itemContent[key] = value; return entry; }
+const organic = (id, handle = "organic") => tweetEntry(id, { text: "organic post", handle });
+
+test("HomeLatestTimeline: no crash, cursors preserved", () => {
+  const d = wrap([
+    flagged(tweetEntry("promoted-tweet-1", { text: "ad", handle: "advertiser" }), "adMetadata", { advertiser_id: "adv-1" }),
+    organic("tweet-1"),
+    cursorEntry("cursor-top-1", "Top"), cursorEntry("cursor-bottom-1", "Bottom"),
+  ]);
+  const r = api.filterGraphQLPayload(d);
+  assert.ok(cursorsPreserved(d, r.filtered));
+  assert.ok(idsOf(r.filtered).length > 0);
+});
+test("promoted_no_flag: promoted-tweet-55 dropped, tweet-56 kept", () => {
+  const d = wrap([
+    flagged(tweetEntry("promoted-tweet-55", { text: "ad", handle: "advertiser" }), "adMetadata", { advertiser_id: "adv-1" }),
+    organic("tweet-56"),
+  ]);
+  const r = api.filterGraphQLPayload(d);
+  assert.ok(!idsOf(r.filtered).includes("promoted-tweet-55"));
+  assert.ok(idsOf(r.filtered).includes("tweet-56"));
+  assert.ok(r.removedCount >= 1);
+});
+test("promoted_no_prefix: promotedMetadata-only ad dropped", () => {
+  const d = wrap([
+    flagged(tweetEntry("tweet-42", { text: "buy my thing", handle: "advertiser" }), "promotedMetadata", { advertiser_results: { result: { rest_id: "41" } } }),
+    organic("tweet-43"),
+  ]);
+  const r = api.filterGraphQLPayload(d);
+  assert.ok(!idsOf(r.filtered).includes("tweet-42"));
+  assert.ok(idsOf(r.filtered).includes("tweet-43"));
+});
+test("modules_and_cursors: cursors kept, who-to-follow dropped, tweet-100 kept", () => {
+  const d = wrap([
+    cursorEntry("cursor-top-1", "Top"),
+    { entryId: "who-to-follow-1", content: { __typename: "TimelineTimelineModule", items: [] } },
+    organic("tweet-100"),
+    cursorEntry("cursor-bottom-1", "Bottom"),
+  ]);
+  const r = api.filterGraphQLPayload(d);
+  assert.ok(idsOf(r.filtered).includes("cursor-top-1") && idsOf(r.filtered).includes("cursor-bottom-1"));
+  assert.ok(!idsOf(r.filtered).includes("who-to-follow-1"));
+  assert.ok(idsOf(r.filtered).includes("tweet-100"));
+});
+test("SearchTimeline: sq-I-t + promotedMetadata ads dropped, cursors kept", () => {
+  const d = wrap([
+    { entryId: "sq-I-t-666", content: { __typename: "TimelineTimelineItem" } },
+    flagged(tweetEntry("tweet-1002", { text: "ad", handle: "advertiser" }), "promotedMetadata", { advertiser_results: { result: { rest_id: "1002" } } }),
+    organic("tweet-1001"),
+    cursorEntry("cursor-bottom-1", "Bottom"),
+  ]);
+  const r = api.filterGraphQLPayload(d);
+  assert.ok(!idsOf(r.filtered).includes("sq-I-t-666"));
+  assert.ok(!idsOf(r.filtered).includes("tweet-1002"));
+  assert.ok(idsOf(r.filtered).includes("tweet-1001"));
+  assert.ok(cursorsPreserved(d, r.filtered));
+});
+test("TweetDetailThread + ListLatestTweetsTimeline: cursors preserved", () => {
+  for (const d of [
+    wrap([organic("tweet-10"), cursorEntry("cursor-bottom-1", "Bottom")]),
+    wrap([organic("tweet-20"), cursorEntry("cursor-bottom-1", "Bottom")]),
+  ]) {
+    const r = api.filterGraphQLPayload(d);
+    assert.ok(cursorsPreserved(d, r.filtered));
+  }
+});
+test("retweet_trap: kept by default, dropped with hideReposts", () => {
+  const d = wrap([tweetEntry("tweet-700", { text: "RT @orig: nested quoted id", handle: "retweeter", retweet: true })]);
+  assert.ok(idsOf(api.filterGraphQLPayload(d).filtered).includes("tweet-700"));
+  const r = api.filterGraphQLPayload(d, { hideReposts: true });
+  assert.ok(!idsOf(r.filtered).includes("tweet-700"));
+});
+
+// ---- synthetic Dec 2026 snake_case ----
+test("snake_case entry_id promoted + content.content.promotion", () => {
+  const d = { data: { timeline: { instructions: [{ entries: [
+    { entry_id: "promoted-tweet-1", content: { content: { promotion: { advertiser: "x" } } } },
+    { entry_id: "tweet-2", content: { item_content: { tweet_results: { result: { legacy: { full_text: "hi" } } } } } },
+    { entry_id: "cursor-bottom-9", content: { entry_type: "TimelineTimelineCursor", cursor_type: "Bottom" } },
+  ] }] } } };
+  // entry_type cursor is not a recognised cursor marker in this snake fixture,
+  // so assert via explicit __typename variant below too; promoted must drop.
+  const r = api.filterGraphQLPayload(d);
+  assert.ok(!idsOf(r.filtered).includes("promoted-tweet-1"));
+  assert.ok(idsOf(r.filtered).includes("tweet-2"));
+});
+test("snake_case cursor preserved + conversationthread reply ad via item.content.promotion", () => {
+  const d = { data: { x: { instructions: [{ entries: [
+    { entry_id: "cursor-top-1", content: { __typename: "TimelineTimelineCursor", cursorType: "Top", value: "T" } },
+    { entry_id: "conversationthread-5", content: { __typename: "TimelineTimelineModule", items: [
+      { entry_id: "conversationthread-x-tweet-5", item: { entry_id: "conversationthread-x-tweet-5", content: { promotion: { ad: true }, itemContent: { tweet_results: { result: { legacy: { full_text: "reply ad" } } } } } } },
+      { entry_id: "conversationthread-x-tweet-6", item: { entry_id: "conversationthread-x-tweet-6", itemContent: { tweet_results: { result: { legacy: { full_text: "real reply" } } } } } },
+    ] } },
+    { entry_id: "who-to-follow-1", content: { __typename: "TimelineTimelineModule", items: [] } },
+  ] }] } } };
+  const r = api.filterGraphQLPayload(d);
+  assert.ok(idsOf(r.filtered).includes("cursor-top-1"));
+  assert.ok(!idsOf(r.filtered).includes("who-to-follow-1"));
+  assert.ok(!idsOf(r.filtered).includes("conversationthread-x-tweet-5"));
+  assert.ok(idsOf(r.filtered).includes("conversationthread-x-tweet-6"));
+});
+test("muted keywords & handles, blue-check reply hiding only in thread", () => {
+  const cfg = { mutedKeywords: ["buy crypto now"], mutedHandles: ["@Spammy"], hideBlueCheckSlop: true };
+  const d = wrap([
+    tweetEntry("tweet-1", { text: "Buy CRYPTO NOW please", handle: "alice" }),
+    tweetEntry("tweet-2", { text: "hello", handle: "spammy" }),
+    tweetEntry("tweet-3", { text: "focal blue", handle: "famous", verified: true }),
+    { entryId: "conversationthread-4", content: { __typename: "TimelineTimelineModule", items: [
+      { entryId: "conversationthread-x-tweet-4", item: { entryId: "conversationthread-x-tweet-4", itemContent: { __typename: "TimelineTweet", tweet_results: { result: {
+        core: { user_results: { result: { is_blue_verified: true, core: { screen_name: "botblue" } } } },
+        legacy: { full_text: "blue reply spam", in_reply_to_status_id_str: "3" } } } } } },
+    ] } },
+    tweetEntry("tweet-5", { text: "keep me", handle: "bob" }),
+  ]);
+  const r = api.filterGraphQLPayload(d, cfg);
+  const ids = idsOf(r.filtered);
+  assert.ok(!ids.includes("tweet-1") && !ids.includes("tweet-2"));
+  assert.ok(ids.includes("tweet-3"), "focal blue-verified top-level kept");
+  assert.ok(!ids.includes("conversationthread-x-tweet-4"));
+  assert.ok(ids.includes("tweet-5"));
+});
+test("pure predicates", () => {
+  assert.equal(api.isPromotedEntry({ entryId: "promoted-tweet-1", content: {} }), true);
+  assert.equal(api.isClutterEntry({ entryId: "who-to-follow-1", content: {} }), true);
+  assert.equal(api.matchesSlop(tweetEntry("tweet-1", { text: "RT @x: hi", handle: "a" }), { hideReposts: true }), true);
+});
+
+// ---- hooks: re-run the IIFE in a fresh vm sandbox per test ----
+// (CJS import() ignores ?v= cache-busting, so it would not re-install hooks.)
+function loadInSandbox(extra = {}) {
+  const sandbox = {
+    console, Promise, URL, Headers, Response, Request, Event, WeakMap, setTimeout, clearTimeout,
+    navigator: {}, document: undefined,
+    __XGATE_CONFIG__: { stripAds: true, stripClutter: true, hideReposts: false, hideBlueCheckSlop: false, mutedKeywords: [], mutedHandles: [] },
+    ...extra,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(readFileSync(JS, "utf8"), sandbox, { filename: JS });
+  return sandbox;
+}
+test("fetch: promoted_content stubbed, GraphQL rewritten, invalid JSON fail-open", async () => {
+  const payload = wrap([tweetEntry("promoted-tweet-9", { text: "ad", handle: "adv" }), tweetEntry("tweet-9", { text: "ok", handle: "bob" })]);
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("promoted_content")) return new Response("real-ad", { status: 200, headers: { "content-type": "application/json" } });
+    if (String(url).includes("bad")) return new Response("{not json", { status: 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json", "content-length": "999" } });
+  };
+  const sb = loadInSandbox({ fetch: globalThis.fetch });
+  const stub = await sb.fetch("https://x.com/i/api/1.1/promoted_content/abc.json");
+  assert.equal(await stub.text(), "{}");
+  const rewritten = await sb.fetch("https://x.com/i/api/graphql/abc/HomeTimeline");
+  const body = await rewritten.json();
+  assert.ok(!JSON.stringify(body).includes("promoted-tweet-9"));
+  assert.ok(JSON.stringify(body).includes("tweet-9"));
+  assert.equal(rewritten.headers.get("content-length"), null);
+  const bad = await sb.fetch("https://x.com/i/api/graphql/bad/HomeTimeline");
+  assert.equal(await bad.text(), "{not json");
+});
+
+// ---- XHR hook ----
+// Read-only readyState/status getters on the prototype, matching real WebKit IDL.
+function makeFakeXHR() {
+  class FakeXHR {
+    constructor() { this._readyState = 0; this._status = 0; this.responseType = ""; this._raw = ""; this._listeners = {}; }
+    open(method, url) { this._method = method; this._url = url; return this; }
+    send() {}
+    addEventListener(t, fn) { (this._listeners[t] ||= []).push(fn); }
+    dispatchEvent(ev) {
+      for (const fn of this._listeners[ev.type] || []) fn.call(this, ev);
+      const handler = this[`on${ev.type}`];
+      if (typeof handler === "function") handler.call(this, ev);
+      return true;
+    }
+  }
+  Object.defineProperty(FakeXHR.prototype, "readyState", { get() { return this._readyState; } });
+  Object.defineProperty(FakeXHR.prototype, "status", { get() { return this._status; } });
+  Object.defineProperty(FakeXHR.prototype, "responseText", { get() { return this._raw; } });
+  Object.defineProperty(FakeXHR.prototype, "response", { get() { return this.responseType === "json" ? JSON.parse(this._raw || "{}") : this._raw; } });
+  return FakeXHR;
+}
+test("XHR: lazy responseText/response filter + promoted stub", async () => {
+  const FakeXHR = makeFakeXHR();
+  loadInSandbox({ XMLHttpRequest: FakeXHR });
+  const payload = wrap([tweetEntry("promoted-tweet-1", { text: "ad", handle: "adv" }), tweetEntry("tweet-1", { text: "ok", handle: "bob" })]);
+  const xhr = new FakeXHR();
+  xhr.open("GET", "https://x.com/i/api/graphql/abc/HomeTimeline");
+  xhr._raw = JSON.stringify(payload); xhr._readyState = 4; xhr._status = 200;
+  assert.ok(!xhr.responseText.includes("promoted-tweet-1"));
+  assert.ok(xhr.responseText.includes("tweet-1"));
+  const xhr2 = new FakeXHR();
+  xhr2.open("GET", "https://x.com/i/api/graphql/abc/HomeTimeline"); xhr2.responseType = "json";
+  xhr2._raw = JSON.stringify(payload); xhr2._readyState = 4; xhr2._status = 200;
+  assert.ok(!JSON.stringify(xhr2.response).includes("promoted-tweet-1"));
+  const stub = new FakeXHR();
+  stub.open("GET", "https://x.com/i/api/1.1/promoted_content/abc.json"); stub.send();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(stub.readyState, 4); assert.equal(stub.status, 200); assert.equal(stub.responseText, "{}");
+});
+test("XHR strict-mode promoted stub: defineProperty, load fires once, no throw", async () => {
+  const FakeXHR = makeFakeXHR();
+  loadInSandbox({ XMLHttpRequest: FakeXHR });
+  const stub = new FakeXHR();
+  let loads = 0, onLoads = 0, readyChanges = 0;
+  stub.addEventListener("load", () => loads++);
+  stub.onload = () => onLoads++;
+  stub.addEventListener("readystatechange", () => readyChanges++);
+  stub.open("GET", "https://x.com/i/api/1.1/promoted_content/abc.json");
+  assert.doesNotThrow(() => stub.send());
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(stub.readyState, 4); assert.equal(stub.status, 200);
+  assert.equal(stub.statusText, "OK"); assert.equal(stub.responseText, "{}");
+  assert.equal(loads, 1); assert.equal(onLoads, 1, "onload invoked exactly once via dispatchEvent");
+  assert.equal(readyChanges, 1);
+});
+test("XHR cache poisoning: readyState 3 read does not poison; open() clears cache", () => {
+  const FakeXHR = makeFakeXHR();
+  loadInSandbox({ XMLHttpRequest: FakeXHR });
+  const p1 = wrap([tweetEntry("promoted-tweet-1", { text: "ad", handle: "adv" }), tweetEntry("tweet-1", { text: "ok", handle: "bob" })]);
+  const xhr = new FakeXHR();
+  xhr.open("GET", "https://x.com/i/api/graphql/abc/HomeTimeline");
+  xhr._raw = JSON.stringify(p1); xhr._readyState = 3; xhr._status = 200;
+  assert.ok(xhr.responseText.includes("promoted-tweet-1"), "readyState 3 returns raw");
+  xhr._readyState = 4;
+  assert.ok(!xhr.responseText.includes("promoted-tweet-1"), "readyState 4 read is filtered despite earlier 3 read");
+  const p2 = wrap([tweetEntry("promoted-tweet-2", { text: "ad2", handle: "adv" }), tweetEntry("tweet-2", { text: "ok2", handle: "bob" })]);
+  xhr.open("GET", "https://x.com/i/api/graphql/abc/HomeTimeline");
+  xhr._raw = JSON.stringify(p2); xhr._readyState = 4; xhr._status = 200;
+  assert.ok(!xhr.responseText.includes("promoted-tweet-2"), "second open() filters new payload");
+  assert.ok(xhr.responseText.includes("tweet-2"));
+  assert.ok(!xhr.responseText.includes("tweet-1"), "no stale cached payload");
+});
+test("moduleItems: promoted stripped, organic sibling preserved", () => {
+  const d = { data: { x: { instructions: [{ entries: [
+    { entryId: "module-1", content: { __typename: "TimelineTimelineModule", moduleItems: [
+      { entryId: "promoted-tweet-1", content: { entryType: "TimelineTimelineItem", promotion: { advertiser: "x" } } },
+      tweetEntry("tweet-2", { text: "organic", handle: "bob" }),
+    ] } },
+  ] }] } } };
+  const r = api.filterGraphQLPayload(d);
+  const ids = idsOf(r.filtered);
+  assert.ok(ids.includes("module-1"));
+  assert.ok(!ids.includes("promoted-tweet-1"));
+  assert.ok(ids.includes("tweet-2"));
+});
+test("fetch Request: strips content-encoding and content-length on filtered Response", async () => {
+  const payload = wrap([tweetEntry("promoted-tweet-9", { text: "ad", handle: "adv" }), tweetEntry("tweet-9", { text: "ok", handle: "bob" })]);
+  const mock = async (input) => new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json", "content-encoding": "gzip", "content-length": "999", "transfer-encoding": "chunked" } });
+  const sb = loadInSandbox({ fetch: mock });
+  const res = await sb.fetch(new Request("https://x.com/i/api/graphql/abc/HomeTimeline"));
+  assert.equal(res.headers.get("content-encoding"), null);
+  assert.equal(res.headers.get("content-length"), null);
+  assert.equal(res.headers.get("transfer-encoding"), null);
+  const body = await res.json();
+  assert.ok(!JSON.stringify(body).includes("promoted-tweet-9"));
+  assert.ok(JSON.stringify(body).includes("tweet-9"));
+});
+// ---- v2 helpers ----
+function makeEntry(id, o = {}) {
+  const result = {
+    __typename: "Tweet", rest_id: String(o.restId ?? id),
+    is_blue_verified: !!o.verified,
+    core: { user_results: { result: { __typename: "User", is_blue_verified: !!o.verified, core: { screen_name: o.handle || "alice", name: o.displayName || "Alice" }, legacy: { description: o.bio || "" } } } },
+    legacy: { full_text: o.text || "hello", created_at: o.createdAt || "Wed Oct 10 20:19:24 +0000 2018", favorite_count: o.likes || 0,
+      ...(o.reply ? { in_reply_to_status_id_str: "1" } : {}),
+      ...(o.retweet ? { retweeted_status_result: { result: {} } } : {}),
+      ...(o.quote ? { quoted_status_result: { result: {} } } : {}),
+      ...(o.urls ? { entities: { urls: o.urls } } : {}),
+    },
+  };
+  if (o.communityNote) result.communityNote = { text: "note" };
+  if (o.affiliate) result.affiliates_highlighted_label = o.affiliate;
+  return { entryId: id, content: { entryType: "TimelineTimelineItem", itemContent: { __typename: "TimelineTweet", tweet_results: { result } } } };
+}
+const rule = (pattern, kind, scope = "text", extra = {}) => ({ id: pattern, pattern, kind, scope, expiresAtMs: null, enabled: true, ...extra });
+
+test("hiddenTweetIds strips the exact post and preserves siblings and cursors", () => {
+  api.resetSessionState();
+  const d = wrap([
+    { entryId: "cursor-top-hidden", content: { __typename: "TimelineTimelineCursor", cursorType: "Top" } },
+    makeEntry("tweet-hidden", { restId: "12345", text: "hide this exact post", handle: "alice" }),
+    makeEntry("tweet-sibling", { restId: "123456", text: "keep the sibling", handle: "bob" }),
+    makeEntry("tweet-other", { restId: "9999", text: "keep this too", handle: "carol" }),
+    { entryId: "cursor-bottom-hidden", content: { __typename: "TimelineTimelineCursor", cursorType: "Bottom" } },
+  ]);
+  const r = api.filterGraphQLPayload(d, { hiddenTweetIds: ["12345"], vipHandles: ["alice"] });
+  const ids = idsOf(r.filtered);
+  assert.ok(!ids.includes("tweet-hidden"), "exact hidden ID is removed even for a VIP");
+  assert.ok(ids.includes("tweet-sibling"), "an ID with the hidden ID as a prefix is preserved");
+  assert.ok(ids.includes("tweet-other"));
+  assert.ok(cursorsPreserved(d, r.filtered));
+  const event = r.events.find((e) => e.tweetId === "12345");
+  assert.equal(event?.reason, "hidden-post");
+  assert.equal(event?.category, "slop");
+});
+
+// ---- MuteEngine ----
+test("MuteEngine: diacritic folding, zero-width, whole-word, regex, expiry", () => {
+  assert.equal(api.isMuted("İstanbul is great", "a", { mutedRules: [rule("istanbul", "word")] }), true);
+  assert.equal(api.isMuted("cas\u200Bino night", "a", { mutedKeywords: ["casino"] }), true);
+  assert.equal(api.isMuted("gift\u200Dcard", "a", { mutedKeywords: ["gift card"] }), true);
+  assert.equal(api.isMuted("class act", "a", { mutedKeywords: ["ass"] }), false);
+  assert.equal(api.isMuted("an ass here", "a", { mutedKeywords: ["ass"] }), true);
+  assert.equal(api.isValidRegex("foo+"), true);
+  assert.equal(api.isValidRegex("x*"), false, "empty-match rejected");
+  assert.equal(api.isValidRegex(""), false);
+  assert.equal(api.isValidRegex("["), false);
+  assert.equal(api.isValidRegex("a".repeat(201)), false);
+  assert.equal(api.isMuted("casino", "a", { mutedRules: [rule("casino", "word", "text", { expiresAtMs: Date.now() - 1 })] }), false);
+  assert.equal(api.isMuted("anything", "Bob", { mutedRules: [rule("bob", "word", "author")] }), true);
+  assert.equal(api.isMuted("anything", "bobby", { mutedRules: [rule("bob", "word", "author")] }), false);
+  assert.equal(api.isMuted("FREE stuff", "a", { mutedRules: [rule("^free", "regex")] }), true);
+  assert.equal(api.isMuted("hello", "a", { mutedRules: [rule("hello", "word", "text", { enabled: false })] }), false);
+});
+test("VIP handle immunity: slop/repost filters skip VIP", () => {
+  api.resetSessionState();
+  const d = wrap([makeEntry("tweet-vip", { text: "follow for follow", handle: "VIPUser", retweet: true })]);
+  const r = api.filterGraphQLPayload(d, { vipHandles: ["@vipuser"], hideReposts: true, slopAction: "hide" });
+  assert.ok(idsOf(r.filtered).includes("tweet-vip"));
+});
+
+// ---- Slop ----
+test("SlopDetector: all 5 YCore rules score 75", () => {
+  const cases = [["follow for follow", "follow-for-follow"], ["follow back for a follow", "follow-for-follow"], ["f4f only", "follow-for-follow"], ["like and retweet", "like-gate"], ["like rt", "like-gate"], ["quote tweet if you agree", "quote-gate"], ["rt for rt", "rt-for-rt"], ["reply and I will retweet you", "reply-gate"]];
+  for (const [text, reason] of cases) { const s = api.scoreSlop(text, {}); assert.ok(s.score >= 75 && s.reasons.includes(reason), `${text} -> ${JSON.stringify(s)}`); }
+  assert.ok(api.scoreSlop("Shipping Rust bindings for llama.cpp today; benchmarks and code are open source.", {}).score < 30);
+});
+test("Slop: Hal 9000 real-world patterns + parody", () => {
+  assert.ok(api.scoreSlop("NEVER PAY FOR AI AGAIN", {}).reasons.includes("giveaway-hype"));
+  assert.ok(api.scoreSlop("claude ultra -> 6 months FREE", {}).reasons.includes("giveaway-hype"));
+  assert.ok(api.scoreSlop({ text: "great robot", bio: "Fan account", displayName: "Optimus_RH" }, {}).reasons.includes("parody-fan"));
+  assert.ok(api.scoreSlop("reply and DM me for the link", {}).reasons.includes("dm-funnel"));
+  assert.ok(api.scoreSlop("a thread: stop using X, this will replace everything", {}).score >= 35);
+});
+test("Community Note protection: heuristic slop never drops noted post", () => {
+  api.resetSessionState();
+  const d = wrap([makeEntry("tweet-note", { text: "follow for follow", communityNote: true })]);
+  assert.ok(idsOf(api.filterGraphQLPayload(d, { slopAction: "hide" }).filtered).includes("tweet-note"));
+});
+test("parody direct drop with hideParodyAccounts", () => {
+  api.resetSessionState();
+  const d = wrap([makeEntry("tweet-par", { text: "hi", handle: "Optimus_RH", bio: "Fan account" })]);
+  assert.ok(!idsOf(api.filterGraphQLPayload(d, { hideParodyAccounts: true, slopAction: "hide" }).filtered).includes("tweet-par"));
+});
+
+// ---- cleanLinks / telemetry / chronological / bypass / organic / collapse ----
+test("cleanLinks strips twclid/utm/s/t, keeps real params", () => {
+  const d = wrap([makeEntry("tweet-1", { text: "hi", urls: [{ expanded_url: "https://example.com/p?twclid=abc&utm_source=x&s=20&t=1&ref_src=tw&ref_url=y&keep=1" }] })]);
+  const r = api.filterGraphQLPayload(d, { cleanLinks: true });
+  const s = JSON.stringify(r.filtered);
+  assert.ok(!s.includes("twclid") && !s.includes("utm_source") && !s.includes("s=20") && !s.includes("ref_src"));
+  assert.ok(s.includes("keep=1"));
+});
+test("stripTelemetry stubs jot + beacon on fetch and XHR, reports tracker", async () => {
+  const msgs = [];
+  const mock = async () => new Response("real", { status: 200, headers: { "content-type": "application/json" } });
+  const sb = loadInSandbox({ fetch: mock, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  assert.equal(await (await sb.fetch("https://x.com/i/api/1.1/jot/client_event.json")).text(), "{}");
+  assert.equal(await (await sb.fetch("https://x.com/i/api/1.1/traffic/beacon-list.json")).text(), "{}");
+  assert.ok(msgs.some((m) => m.type === "blocked" && m.category === "tracker"));
+  const FakeXHR = makeFakeXHR();
+  loadInSandbox({ XMLHttpRequest: FakeXHR, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  const x = new FakeXHR(); x.open("GET", "https://x.com/i/api/1.1/traffic/beacon-list.json"); x.send();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(x.responseText, "{}"); assert.equal(x.status, 200);
+});
+test("chronologicalFollowing sorts HomeLatestTimeline newest-first, cursors pinned", () => {
+  const d = { data: { home: { instructions: [{ entries: [
+    { entryId: "cursor-bottom-1", content: { __typename: "TimelineTimelineCursor", cursorType: "Bottom" } },
+    makeEntry("tweet-old", { createdAt: "Wed Oct 10 20:19:24 +0000 2018" }),
+    { entryId: "cursor-top-1", content: { __typename: "TimelineTimelineCursor", cursorType: "Top" } },
+    makeEntry("tweet-new", { createdAt: "Fri Oct 12 20:19:24 +0000 2018" }),
+  ] }] } } };
+  const ids = idsOf(api.filterGraphQLPayload(d, { chronologicalFollowing: true }, { url: "https://x.com/i/api/graphql/x/HomeLatestTimeline" }).filtered);
+  assert.deepEqual(ids, ["cursor-top-1", "tweet-new", "tweet-old", "cursor-bottom-1"]);
+});
+test("Bypass enabled:false passes everything untouched", () => {
+  const d = wrap([makeEntry("promoted-tweet-1", { text: "follow for follow" }), makeEntry("tweet-2", { text: "hi" })]);
+  const r = api.filterGraphQLPayload(d, { enabled: false });
+  assert.equal(r.filtered, d); assert.equal(r.removedCount, 0);
+  assert.ok(idsOf(r.filtered).includes("promoted-tweet-1"));
+});
+test("organicBatch dedupes by id and emits exact fields", () => {
+  api.resetSessionState();
+  const d = wrap([makeEntry("tweet-42", { text: "hello world", handle: "bob", displayName: "Bob", bio: "dev", likes: 3 })]);
+  const first = api.filterGraphQLPayload(d);
+  assert.equal(first.organicBatch.length, 1);
+  assert.deepEqual(Object.keys(first.organicBatch[0]).sort(), ["bio", "createdAt", "displayName", "handle", "hasCommunityNote", "hasMedia", "id", "isBlue", "isQuote", "isRepost", "isReply", "likes", "surface", "text", "url", "views"].sort());
+  assert.equal(first.organicBatch[0].surface, "unknown");
+  assert.equal(first.organicBatch[0].url, "https://x.com/bob/status/tweet-42");
+  assert.equal(api.filterGraphQLPayload(d).organicBatch.length, 0, "deduped per session");
+});
+test("slopAction collapse keeps JSON + verdictMap; hide strips JSON", () => {
+  api.resetSessionState();
+  const d = () => wrap([makeEntry("tweet-7", { text: "follow for follow" })]);
+  const c = api.filterGraphQLPayload(d(), { slopAction: "collapse" });
+  assert.ok(idsOf(c.filtered).includes("tweet-7"));
+  const v = api.getVerdicts().find((x) => x.id === "tweet-7");
+  assert.ok(v && v.isSlop && v.source === "heuristic" && v.action === "collapse" && v.score > 0.5);
+  api.resetSessionState();
+  assert.ok(!idsOf(api.filterGraphQLPayload(d(), { slopAction: "hide" }).filtered).includes("tweet-7"));
+});
+test("hideReplies top-level only; hideQuotes; expanded clutter prefixes", () => {
+  const d = wrap([
+    makeEntry("tweet-rep", { text: "reply", reply: true }),
+    { entryId: "conversationthread-1", content: { __typename: "TimelineTimelineModule", items: [
+      { entryId: "conversationthread-x-tweet-1", item: { entryId: "conversationthread-x-tweet-1", itemContent: { __typename: "TimelineTweet", tweet_results: { result: { legacy: { full_text: "inner reply", in_reply_to_status_id_str: "1" } } } } } },
+    ] } },
+    makeEntry("tweet-q", { text: "q", quote: true }),
+    { entryId: "TimelineTrend-1", content: { __typename: "TimelineTrend" } },
+    { entryId: "sq-I-t-1", content: {} },
+  ]);
+  const ids = idsOf(api.filterGraphQLPayload(d, { hideReplies: true, hideQuotes: true }).filtered);
+  assert.ok(!ids.includes("tweet-rep") && ids.includes("conversationthread-x-tweet-1") && !ids.includes("tweet-q"));
+  assert.ok(!ids.includes("TimelineTrend-1") && !ids.includes("sq-I-t-1"));
+});
+
+// ---- filter-list extras ----
+test("extraMutedHandles / extraMutedKeywords merge, VIP immune", () => {
+  const cfg = { extraMutedHandles: ["@ListSpam"], extraMutedKeywords: ["list slop phrase"], vipHandles: ["@vipuser"] };
+  assert.equal(api.isMuted("hello", "listspam", cfg), true);
+  assert.equal(api.isMuted("a list slop phrase here", "bob", cfg), true);
+  assert.equal(api.isMuted("hello", "vipuser", { ...cfg, extraMutedHandles: ["@vipuser"] }), false);
+  assert.equal(api.isMuted("list slop phrase", "vipuser", cfg), false);
+  api.resetSessionState();
+  const d = wrap([
+    tweetEntry("tweet-1", { text: "hi", handle: "listspam" }),
+    tweetEntry("tweet-2", { text: "list slop phrase", handle: "bob" }),
+    tweetEntry("tweet-3", { text: "list slop phrase", handle: "vipuser" }),
+    tweetEntry("tweet-4", { text: "keep", handle: "carol" }),
+  ]);
+  const ids = idsOf(api.filterGraphQLPayload(d, cfg).filtered);
+  assert.ok(!ids.includes("tweet-1") && !ids.includes("tweet-2"));
+  assert.ok(ids.includes("tweet-3") && ids.includes("tweet-4"));
+});
+test("DEFAULT_CONFIG exposes extra* and quick-block fields", () => {
+  assert.deepEqual(api.DEFAULT_CONFIG.extraBlockedURLs, []);
+  assert.deepEqual(api.DEFAULT_CONFIG.extraCosmeticCSS, []);
+  assert.deepEqual(api.DEFAULT_CONFIG.extraMutedHandles, []);
+  assert.deepEqual(api.DEFAULT_CONFIG.extraMutedKeywords, []);
+  assert.deepEqual(api.DEFAULT_CONFIG.hiddenTweetIds, []);
+  assert.equal(api.DEFAULT_CONFIG.showInFeedQuickBlock, true);
+});
+test("fetch: extraBlockedURLs stubbed as tracker/filter-list, /graphql/ never stubbed", async () => {
+  const msgs = [];
+  const payload = wrap([tweetEntry("tweet-9", { text: "ok", handle: "bob" })]);
+  const mock = async () => new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+  const sb = loadInSandbox({ fetch: mock, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } },
+    __XGATE_CONFIG__: { stripAds: true, stripTelemetry: true, extraBlockedURLs: ["/1.1/custom-tracker", "/graphql/"] } });
+  assert.equal(await (await sb.fetch("https://x.com/i/api/1.1/custom-tracker/x.json")).text(), "{}");
+  assert.ok(msgs.some((m) => m.type === "blocked" && m.category === "tracker" && m.reason === "filter-list"));
+  const g = await sb.fetch("https://x.com/i/api/graphql/abc/HomeTimeline");
+  assert.ok((await g.text()).includes("tweet-9"), "graphql passes through despite /graphql/ entry");
+});
+test("XHR: extraBlockedURLs stubbed, /graphql/ not stubbed", async () => {
+  const FakeXHR = makeFakeXHR();
+  loadInSandbox({ XMLHttpRequest: FakeXHR, __XGATE_CONFIG__: { stripAds: true, stripTelemetry: true, extraBlockedURLs: ["/1.1/custom-tracker", "/graphql/"] } });
+  const x = new FakeXHR(); x.open("GET", "https://x.com/i/api/1.1/custom-tracker/x.json"); x.send();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(x.responseText, "{}"); assert.equal(x.status, 200);
+  const payload = wrap([tweetEntry("tweet-1", { text: "ok", handle: "bob" })]);
+  const g = new FakeXHR(); g.open("GET", "https://x.com/i/api/graphql/abc/HomeTimeline");
+  g._raw = JSON.stringify(payload); g._readyState = 4; g._status = 200;
+  assert.ok(g.responseText.includes("tweet-1"));
+});
+test("applyCosmeticCSS: extraCosmeticCSS appended, injection selectors dropped", () => {
+  let cssText = "";
+  const styleEl = { id: "", set textContent(v) { cssText = v; }, get textContent() { return cssText; } };
+  const docStub = { getElementById: () => null, createElement: () => styleEl, head: { appendChild(el) { cssText = el.textContent; } }, addEventListener() {} };
+  // head.appendChild receives the element; textContent setter above captures on assignment in applyCosmeticCSS.
+  const sb = loadInSandbox({ document: docStub, __XGATE_CONFIG__: { hideGrokAndPremium: false, extraCosmeticCSS: [".promo-banner", "div{color:red}", "a;b", "", "  .ad-slot  "] } });
+  sb.__XGATE_TEST_EXPORT__.applyCosmeticCSS();
+  assert.ok(cssText.includes(".promo-banner{display:none!important}"));
+  assert.ok(cssText.includes(".ad-slot{display:none!important}"));
+  assert.ok(!cssText.includes("color:red") && !cssText.includes("a;b"));
+});
+
+// ---- surface / search coverage ----
+test("detectSurface: all 7 surfaces from GraphQL/API URLs", () => {
+  assert.equal(api.detectSurface("https://x.com/i/api/graphql/abc/HomeTimeline"), "home_for_you");
+  assert.equal(api.detectSurface("https://x.com/i/api/graphql/abc/HomeLatestTimeline"), "home_following");
+  assert.equal(api.detectSurface("https://x.com/i/api/graphql/abc/SearchTimeline"), "search");
+  assert.equal(api.detectSurface("https://x.com/i/api/2/search/adaptive.json?q=x"), "search");
+  assert.equal(api.detectSurface("https://x.com/i/api/graphql/abc/TweetDetail"), "tweet_detail");
+  assert.equal(api.detectSurface("https://x.com/i/api/graphql/abc/UserTweets"), "profile");
+  assert.equal(api.detectSurface("https://x.com/i/api/graphql/abc/UserTweetsAndReplies"), "profile");
+  assert.equal(api.detectSurface("https://x.com/i/api/graphql/abc/UserMedia"), "profile");
+  assert.equal(api.detectSurface("https://x.com/i/api/graphql/abc/ListLatestTweetsTimeline"), "list");
+  assert.equal(api.detectSurface("https://x.com/whatever"), "unknown");
+});
+test("detectSurface: pathname fallbacks", () => {
+  assert.equal(api.detectSurface("", "/search?q=x"), "search");
+  assert.equal(api.detectSurface("", "/alice/status/123"), "tweet_detail");
+  assert.equal(api.detectSurface("", "/i/lists/42"), "list");
+  assert.equal(api.detectSurface("", "/home"), "home_for_you");
+  assert.equal(api.detectSurface("", "/alice"), "unknown");
+});
+test("isGraphQLOrTimeline matches all four prefixes", () => {
+  assert.equal(api.isGraphQLOrTimeline("https://x.com/i/api/graphql/x/HomeTimeline"), true);
+  assert.equal(api.isGraphQLOrTimeline("https://x.com/i/api/2/timeline/home.json"), true);
+  assert.equal(api.isGraphQLOrTimeline("https://x.com/i/api/2/search/adaptive.json"), true);
+  assert.equal(api.isGraphQLOrTimeline("https://x.com/i/api/1.1/search/adaptive.json"), true);
+  assert.equal(api.isGraphQLOrTimeline("https://x.com/i/api/1.1/jot/client_event.json"), false);
+});
+test("SearchTimeline: promoted, sq-I-t, giveaway slop dropped; organic + cursor kept, surface tagged", () => {
+  api.resetSessionState();
+  const d = wrap([
+    { entryId: "cursor-top-1", content: { __typename: "TimelineTimelineCursor", cursorType: "Top" } },
+    { entryId: "promoted-tweet-500", content: { __typename: "TimelineTimelineItem", promotedMetadata: {} } },
+    { entryId: "sq-I-t-500", content: {} },
+    makeEntry("tweet-giveaway", { restId: "5001", text: "6 months FREE plans, never pay for AI again, check if you qualify", handle: "dealbot" }),
+    makeEntry("tweet-organic", { restId: "5002", text: "hello from search results", handle: "bob" }),
+    { entryId: "cursor-bottom-1", content: { __typename: "TimelineTimelineCursor", cursorType: "Bottom" } },
+  ]);
+  const r = api.filterGraphQLPayload(d, { slopAction: "hide" }, { url: "https://x.com/i/api/graphql/abc/SearchTimeline" });
+  const ids = idsOf(r.filtered);
+  assert.ok(!ids.includes("promoted-tweet-500") && !ids.includes("sq-I-t-500") && !ids.includes("tweet-giveaway"));
+  assert.ok(ids.includes("tweet-organic") && ids.includes("cursor-top-1") && ids.includes("cursor-bottom-1"));
+  assert.ok(r.events.length > 0 && r.events.every((e) => e.surface === "search"), JSON.stringify(r.events));
+  assert.equal(r.organicBatch.find((t) => t.id === "5002")?.surface, "search");
+});
+function adaptivePayload() {
+  return {
+    globalObjects: {
+      tweets: {
+        "111": { id_str: "111", full_text: "follow for follow", user_id_str: "u1", created_at: "Wed Oct 10 20:19:24 +0000 2018", favorite_count: 1 },
+        "222": { id_str: "222", full_text: "hello from legacy search", user_id_str: "u2", created_at: "Wed Oct 10 20:19:24 +0000 2018", favorite_count: 2 },
+      },
+      users: { u1: { screen_name: "sloppy", name: "Sloppy" }, u2: { screen_name: "bob", name: "Bob" } },
+    },
+    timeline: { instructions: [{ addEntries: { entries: [
+      { entryId: "tweet-111", content: {} },
+      { entryId: "tweet-222", content: {} },
+      { entryId: "cursor-bottom-1", content: { __typename: "TimelineTimelineCursor", cursorType: "Bottom" } },
+    ] } }] },
+  };
+}
+test("adaptive.json: globalObjects + addEntries filtered without crash, surface=search", () => {
+  api.resetSessionState();
+  const r = api.filterGraphQLPayload(adaptivePayload(), { slopAction: "hide" }, { url: "https://x.com/i/api/2/search/adaptive.json?q=hi" });
+  assert.ok(!JSON.stringify(r.filtered).includes('"111"') || !r.filtered.globalObjects.tweets["111"]);
+  assert.ok(r.filtered.globalObjects.tweets["222"]);
+  assert.ok(r.filtered.timeline.instructions[0].addEntries.entries.some((e) => e.entryId === "tweet-222"));
+  assert.ok(r.events.some((e) => e.tweetId === "111" && e.surface === "search"));
+  assert.equal(r.organicBatch.find((t) => t.id === "222")?.surface, "search");
+  assert.equal(r.organicBatch.find((t) => t.id === "222")?.handle, "bob");
+});
+test("adaptive.json intercepted by fetch with surface=search", async () => {
+  const msgs = [];
+  const mock = async () => new Response(JSON.stringify(adaptivePayload()), { status: 200, headers: { "content-type": "application/json" } });
+  const sb = loadInSandbox({ fetch: mock, __XGATE_CONFIG__: { slopAction: "hide" }, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  const res = await sb.fetch("https://x.com/i/api/2/search/adaptive.json?q=hi");
+  const body = await res.json();
+  assert.ok(body.globalObjects.tweets["222"] && !body.globalObjects.tweets["111"]);
+  const batch = msgs.find((m) => m.type === "organicBatch");
+  assert.ok(batch?.tweets.some((t) => t.id === "222" && t.surface === "search"), JSON.stringify(msgs));
+});
+test("adaptive.json intercepted by XHR with surface=search", () => {
+  const msgs = [];
+  const FakeXHR = makeFakeXHR();
+  loadInSandbox({ XMLHttpRequest: FakeXHR, __XGATE_CONFIG__: { slopAction: "hide" }, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  const xhr = new FakeXHR();
+  xhr.open("GET", "https://x.com/i/api/2/search/adaptive.json?q=hi");
+  xhr._raw = JSON.stringify(adaptivePayload()); xhr._readyState = 4; xhr._status = 200;
+  const parsed = JSON.parse(xhr.responseText);
+  assert.ok(parsed.globalObjects.tweets["222"] && !parsed.globalObjects.tweets["111"]);
+  const batch = msgs.find((m) => m.type === "organicBatch");
+  assert.ok(batch?.tweets.some((t) => t.id === "222" && t.surface === "search"), JSON.stringify(msgs));
+});
+test("organicBatch tweets carry surface; blocked (xgate-blocked) events carry surface", () => {
+  api.resetSessionState();
+  const d = wrap([makeEntry("tweet-org", { restId: "9001", text: "organic", handle: "bob" })]);
+  const r = api.filterGraphQLPayload(d, {}, { url: "https://x.com/i/api/graphql/abc/TweetDetail" });
+  assert.equal(r.organicBatch[0]?.surface, "tweet_detail");
+  const d2 = wrap([{ entryId: "promoted-tweet-1", content: {} }]);
+  const r2 = api.filterGraphQLPayload(d2, {}, { url: "https://x.com/i/api/graphql/abc/UserTweets" });
+  assert.equal(r2.events[0]?.surface, "profile");
+});
+test("heuristic verdictMap preserves handle; revealed_fp posts userFeedback with surface", () => {
+  api.resetSessionState();
+  const d = wrap([makeEntry("tweet-777", { restId: "777", text: "follow for follow", handle: "SloppyHandle" })]);
+  api.filterGraphQLPayload(d, { slopAction: "collapse" });
+  assert.equal(api.getVerdicts().find((v) => v.id === "777")?.handle, "SloppyHandle");
+  // DOM click path
+  const msgs = []; let clickHandler = null;
+  const link = { getAttribute: () => "/SloppyHandle/status/777" };
+  const article = { children: [], attrs: {}, querySelector: (sel) => (sel.includes("/status/") ? link : null),
+    getAttribute(k) { return this.attrs[k] || null; }, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; },
+    appendChild(el) { this._bar = el; } };
+  const docStub = { querySelectorAll: () => [article],
+    createElement: () => ({ className: "", style: {}, addEventListener(t, fn) { clickHandler = fn; } }), addEventListener() {} };
+  const sb = loadInSandbox({ document: docStub, location: { pathname: "/search" }, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  sb.__xgateApplyVerdicts([{ id: "777", handle: "SloppyHandle", isSlop: true, score: 0.75, reason: "follow-for-follow", source: "heuristic", action: "collapse" }]);
+  assert.ok(clickHandler, "collapsed bar click handler installed");
+  clickHandler();
+  const fb = msgs.find((m) => m.type === "userFeedback");
+  assert.equal(fb?.type, "userFeedback"); assert.equal(fb?.action, "revealed_fp"); assert.equal(fb?.tweetId, "777"); assert.equal(fb?.handle, "SloppyHandle"); assert.equal(fb?.reason, "follow-for-follow"); assert.equal(fb?.source, "heuristic"); assert.equal(fb?.surface, "search");
+});
+
+// ---- video quality / download ----
+const V = {
+  p480: { content_type: "video/mp4", url: "https://video.twimg.com/ext_tw_video/1/pu/vid/854x480/v480.mp4", bitrate: 832000 },
+  p720: { content_type: "video/mp4", url: "https://video.twimg.com/ext_tw_video/1/pu/vid/1280x720/v720.mp4", bitrate: 2176000 },
+  p1080: { content_type: "video/mp4", url: "https://video.twimg.com/ext_tw_video/1/pu/vid/1920x1080/v1080.mp4", bitrate: 8355200 },
+  p4k: { content_type: "video/mp4", url: "https://video.twimg.com/ext_tw_video/1/pu/vid/3840x2160/v4k.mp4", bitrate: 20000000 },
+  hls: { content_type: "application/x-mpegURL", url: "https://video.twimg.com/ext_tw_video/1/pl/master.m3u8" },
+};
+function videoEntry(id, { restId = id, variants, type = "video", quoted } = {}) {
+  const legacy = { full_text: "video post", extended_entities: { media: [{ type, video_info: { variants: variants.map((v) => ({ ...v })) } }] } };
+  if (quoted) legacy.quoted_status_result = { result: quoted };
+  return { entryId: id, content: { entryType: "TimelineTimelineItem", itemContent: { __typename: "TimelineTweet", tweet_results: { result: {
+    __typename: "Tweet", rest_id: String(restId),
+    core: { user_results: { result: { core: { screen_name: "alice" } } } }, legacy,
+  } } } } };
+}
+function allVariants(node, out = []) {
+  if (Array.isArray(node)) node.forEach((v) => allVariants(v, out));
+  else if (node && typeof node === "object") { if (Array.isArray(node.video_info?.variants)) out.push(...node.video_info.variants); Object.values(node).forEach((v) => allVariants(v, out)); }
+  return out;
+}
+const ALL = () => [V.p480, V.p720, V.p1080, V.hls];
+
+test("parseVideoResolution: 1080p/720p/vertical 720p/missing HD", () => {
+  assert.deepEqual(api.parseVideoResolution("https://video.twimg.com/x/1920x1080/v.mp4"), { width: 1920, height: 1080, shortSide: 1080, label: "1080p" });
+  assert.equal(api.parseVideoResolution("https://video.twimg.com/x/1280x720/v.mp4").label, "720p");
+  assert.equal(api.parseVideoResolution("https://video.twimg.com/x/720x1280/v.mp4").label, "720p");
+  assert.deepEqual(api.parseVideoResolution("https://video.twimg.com/x/master.m3u8"), { width: 0, height: 0, shortSide: 0, label: "HD" });
+});
+test("videoQuality highest: rewrites to single 1080p MP4, drops m3u8/480/720", () => {
+  api.resetSessionState();
+  const r = api.filterGraphQLPayload(wrap([videoEntry("tweet-v1", { restId: "v1", variants: ALL() })]), { videoQuality: "highest" });
+  const vs = allVariants(r.filtered);
+  assert.equal(vs.length, 1); assert.equal(vs[0].url, V.p1080.url);
+  assert.equal(api.videoMediaMap.get("v1").label, "1080p");
+});
+test("videoQuality hd720 picks 720p MP4", () => {
+  api.resetSessionState();
+  const r = api.filterGraphQLPayload(wrap([videoEntry("tweet-v2", { restId: "v2", variants: ALL() })]), { videoQuality: "hd720" });
+  assert.deepEqual(allVariants(r.filtered).map((v) => v.url), [V.p720.url]);
+});
+test("videoQuality sd480 picks 480p MP4", () => {
+  api.resetSessionState();
+  const r = api.filterGraphQLPayload(wrap([videoEntry("tweet-v3", { restId: "v3", variants: ALL() })]), { videoQuality: "sd480" });
+  assert.deepEqual(allVariants(r.filtered).map((v) => v.url), [V.p480.url]);
+});
+test("videoQuality auto leaves variants untouched including m3u8", () => {
+  api.resetSessionState();
+  const r = api.filterGraphQLPayload(wrap([videoEntry("tweet-v4", { restId: "v4", variants: ALL() })]), { videoQuality: "auto" });
+  assert.equal(allVariants(r.filtered).length, 4);
+  assert.ok(allVariants(r.filtered).some((v) => v.url.endsWith(".m3u8")));
+});
+test("HLS-only stream untouched even in highest mode", () => {
+  api.resetSessionState();
+  const r = api.filterGraphQLPayload(wrap([videoEntry("tweet-v5", { restId: "v5", variants: [V.hls] })]), { videoQuality: "highest" });
+  assert.deepEqual(allVariants(r.filtered).map((v) => v.url), [V.hls.url]);
+  assert.equal(api.videoMediaMap.has("v5"), false);
+});
+test("animated_gif cached for download without mangling variants", () => {
+  api.resetSessionState();
+  const r = api.filterGraphQLPayload(wrap([videoEntry("tweet-v6", { restId: "v6", type: "animated_gif", variants: [V.p480, V.p720] })]), { videoQuality: "highest" });
+  assert.equal(allVariants(r.filtered).length, 2);
+  const info = api.videoMediaMap.get("v6");
+  assert.equal(info.isGif, true); assert.equal(info.url, V.p720.url);
+});
+test("videoMediaMap stores best MP4 even when playback is sd480", () => {
+  api.resetSessionState();
+  api.filterGraphQLPayload(wrap([videoEntry("tweet-v7", { restId: "v7", variants: ALL() })]), { videoQuality: "sd480" });
+  const info = api.videoMediaMap.get("v7");
+  assert.equal(info.url, V.p1080.url); assert.equal(info.label, "1080p"); assert.equal(info.isGif, false);
+});
+test("quoted_status_result video harvested keyed by quoted id", () => {
+  api.resetSessionState();
+  const quoted = { rest_id: "q1", legacy: { full_text: "quoted", extended_entities: { media: [{ type: "video", video_info: { variants: [{ ...V.p720 }, { ...V.p1080 }] } }] } } };
+  api.filterGraphQLPayload(wrap([videoEntry("tweet-v8", { restId: "v8", variants: [V.p720], quoted })]), { videoQuality: "highest" });
+  assert.equal(api.videoMediaMap.get("q1").url, V.p1080.url);
+  assert.equal(api.videoMediaMap.get("v8").url, V.p720.url);
+});

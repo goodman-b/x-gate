@@ -1,0 +1,379 @@
+import Foundation
+import SwiftUI
+import UIKit
+import WebKit
+
+private func xgateWebTelemetryTimestamp() -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+    return formatter.string(from: Date())
+}
+
+private func xgateWebTelemetryAppVersion() -> String {
+    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+    return build.map { "\(version) (\($0))" } ?? version
+}
+
+final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    @MainActor weak var owner: XWebView.Coordinator?
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        MainActor.assumeIsolated {
+            owner?.handle(message)
+        }
+    }
+}
+
+@MainActor
+struct XWebView: UIViewRepresentable {
+    @ObservedObject var settings: FilterSettings
+    let telemetry: TelemetryStore
+    @ObservedObject var listsManager: FilterListsManager
+    let slopBrain: SlopBrain
+    let videoDownloader: VideoDownloader
+    @Binding var navigateTarget: URL?
+    @Binding var reloadTrigger: Int
+    @Binding var hidePostID: String?
+    var onActivePost: (ActivePostContext?) -> Void = { _ in }
+    var onQuickBlockPost: (ActivePostContext) -> Void = { _ in }
+    var onExternalLink: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(settings: settings, telemetry: telemetry, listsManager: listsManager, slopBrain: slopBrain, videoDownloader: videoDownloader, onExternalLink: onExternalLink,
+                    onActivePost: onActivePost, onQuickBlockPost: onQuickBlockPost)
+    }
+
+    func currentConfigJSON() -> String {
+        let extra = listsManager.aggregatedJSRules()
+        return settings.jsConfigJSON(extraBlockedURLs: extra.blockedURLs, extraCosmeticCSS: extra.cosmeticCSS, extraMutedHandles: extra.mutedHandles, extraMutedKeywords: extra.mutedKeywords)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        let osVersion = UIDevice.current.systemVersion
+        config.applicationNameForUserAgent = "Version/\(osVersion) Mobile/15E148 Safari/604.1"
+        let controller = WKUserContentController()
+        if let jsURL = Bundle.main.url(forResource: "x-gate-filter", withExtension: "js"),
+           let js = try? String(contentsOf: jsURL, encoding: .utf8) {
+            let script = "window.__XGATE_CONFIG__ = \(currentConfigJSON());\n\(js)"
+            controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        }
+        let handler = WeakScriptMessageHandler()
+        handler.owner = context.coordinator
+        controller.add(handler, name: "xGate")
+        if let ruleList = listsManager.compiledRuleList { controller.add(ruleList) }
+        context.coordinator.lastRulesRevision = listsManager.rulesRevision
+        config.userContentController = controller
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        webView.backgroundColor = .black
+        webView.isOpaque = false
+        webView.scrollView.backgroundColor = .black
+        webView.allowsBackForwardNavigationGestures = true
+        let refresh = UIRefreshControl()
+        refresh.addTarget(context.coordinator, action: #selector(Coordinator.refresh(_:)), for: .valueChanged)
+        webView.scrollView.addSubview(refresh)
+        context.coordinator.refreshControl = refresh
+        context.coordinator.webView = webView
+        context.coordinator.lastReload = reloadTrigger
+        if let homeURL = URL(string: "https://x.com/home") {
+            webView.load(URLRequest(url: homeURL))
+        }
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        if let target = navigateTarget {
+            Task { @MainActor in
+                if navigateTarget == target { navigateTarget = nil }
+            }
+            if let host = target.host?.lowercased(), host == "x.com" || host.hasSuffix(".x.com") || host == "twitter.com" || host.hasSuffix(".twitter.com") {
+                let escaped = target.absoluteString.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                webView.evaluateJavaScript("window.__xgateNavigate && window.__xgateNavigate(\"\(escaped)\");") { _, _ in }
+            } else {
+                webView.load(URLRequest(url: target))
+            }
+        }
+        if context.coordinator.lastReload != reloadTrigger {
+            context.coordinator.lastReload = reloadTrigger
+            webView.reload()
+        }
+        if context.coordinator.lastRulesRevision != listsManager.rulesRevision {
+            context.coordinator.lastRulesRevision = listsManager.rulesRevision
+            let ucc = webView.configuration.userContentController
+            ucc.removeAllContentRuleLists()
+            if let rl = listsManager.compiledRuleList { ucc.add(rl) }
+        }
+        let json = currentConfigJSON()
+        if context.coordinator.lastConfigJSON != json || context.coordinator.lastPushedRevision != listsManager.rulesRevision {
+            context.coordinator.lastConfigJSON = json
+            context.coordinator.lastPushedRevision = listsManager.rulesRevision
+            let js = "window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));"
+            webView.evaluateJavaScript(js) { _, _ in }
+        }
+        if let hid = hidePostID {
+            DispatchQueue.main.async { self.hidePostID = nil }
+            if let data = try? JSONEncoder().encode(hid),
+               let jsonLiteral = String(data: data, encoding: .utf8) {
+                webView.evaluateJavaScript("window.__xgateHidePost && window.__xgateHidePost(\(jsonLiteral));") { _, _ in }
+            }
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        let settings: FilterSettings
+        let telemetry: TelemetryStore
+        let listsManager: FilterListsManager
+        let slopBrain: SlopBrain
+        let videoDownloader: VideoDownloader
+        let onExternalLink: (URL) -> Void
+        let onActivePost: (ActivePostContext?) -> Void
+        let onQuickBlockPost: (ActivePostContext) -> Void
+        weak var webView: WKWebView?
+        var refreshControl: UIRefreshControl?
+        var lastReload = -1
+        var lastConfigJSON: String?
+        var lastRulesRevision = -1
+        var lastPushedRevision = -1
+        init(settings: FilterSettings, telemetry: TelemetryStore, listsManager: FilterListsManager, slopBrain: SlopBrain, videoDownloader: VideoDownloader, onExternalLink: @escaping (URL) -> Void,
+             onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void) {
+            self.settings = settings
+            self.telemetry = telemetry
+            self.listsManager = listsManager
+            self.slopBrain = slopBrain
+            self.videoDownloader = videoDownloader
+            self.onExternalLink = onExternalLink
+            self.onActivePost = onActivePost
+            self.onQuickBlockPost = onQuickBlockPost
+        }
+        @objc func refresh(_ sender: UIRefreshControl) { webView?.reload() }
+
+        private func scoreValue(_ body: [String: Any]) -> Double? {
+            if let d = body["score"] as? Double { return d }
+            if let n = body["score"] as? NSNumber { return n.doubleValue }
+            if let i = body["score"] as? Int { return Double(i) }
+            return nil
+        }
+        private func recordBlockedEvent(_ body: [String: Any]) {
+            let reason = body["reason"] as? String ?? "slop"
+            let category = body["category"] as? String ?? reason
+            let surface = body["surface"] as? String ?? "unknown"
+            let tweetID = body["tweetId"] as? String ?? body["entryId"] as? String ?? ""
+            let handle = body["handle"] as? String ?? ""
+            let snippet = body["snippet"] as? String ?? ""
+            let score = scoreValue(body)
+            settings.record(category: category, count: 1, reason: reason,
+                            handle: handle, snippet: snippet, tweetId: tweetID,
+                            score: score, surface: surface)
+            let normalizedCategory = category.lowercased()
+            let engine = normalizedCategory == "slop" || normalizedCategory.contains("heuristic") ? "heuristic" : "js_filter"
+            telemetry.log(TelemetryEvent(
+                ts: xgateWebTelemetryTimestamp(),
+                device: TelemetryStore.deviceModelIdentifier(),
+                app_version: xgateWebTelemetryAppVersion(),
+                surface: surface,
+                tweet_id: tweetID,
+                handle: handle,
+                is_blue: 0,
+                is_reply: 0,
+                is_repost: 0,
+                has_media: 0,
+                snippet: snippet,
+                decision: category,
+                engine: engine,
+                score: score ?? 0,
+                reason: reason,
+                latency_ms: 0,
+                user_action: ""
+            ), settings: settings)
+        }
+        private func activePost(from value: Any?) -> ActivePostContext? {
+            guard let dictionary = value as? [String: Any],
+                  let data = try? JSONSerialization.data(withJSONObject: dictionary) else { return nil }
+            return try? JSONDecoder().decode(ActivePostContext.self, from: data)
+        }
+        func handle(_ message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any] else { return }
+            switch body["type"] as? String {
+            case "blocked", "xgate-blocked":
+                recordBlockedEvent(body)
+            case "xgate-stats":
+                guard let events = body["events"] as? [[String: Any]] else { return }
+                for event in events { recordBlockedEvent(event) }
+            case "userFeedback":
+                let action = body["action"] as? String ?? "revealed_fp"
+                let tweetID = body["tweetId"] as? String ?? body["entryId"] as? String ?? ""
+                let handle = body["handle"] as? String ?? ""
+                let reason = body["reason"] as? String ?? ""
+                let source = body["source"] as? String ?? ""
+                let surface = body["surface"] as? String ?? "unknown"
+                telemetry.log(TelemetryEvent(
+                    ts: xgateWebTelemetryTimestamp(),
+                    device: TelemetryStore.deviceModelIdentifier(),
+                    app_version: xgateWebTelemetryAppVersion(),
+                    surface: surface,
+                    tweet_id: tweetID,
+                    handle: handle,
+                    is_blue: 0,
+                    is_reply: 0,
+                    is_repost: 0,
+                    has_media: 0,
+                    snippet: body["snippet"] as? String ?? "",
+                    decision: "user_feedback",
+                    engine: source.isEmpty ? "ui" : source,
+                    score: 0,
+                    reason: reason,
+                    latency_ms: 0,
+                    user_action: action
+                ), settings: settings)
+            case "activePost":
+                if body["post"] == nil || body["post"] is NSNull {
+                    onActivePost(nil)
+                } else if let post = activePost(from: body["post"]) {
+                    onActivePost(post)
+                }
+            case "quickBlockPost":
+                guard let post = activePost(from: body["post"]) else { return }
+                onQuickBlockPost(post)
+            case "downloadVideo":
+                if let url = body["url"] as? String, !url.isEmpty {
+                    let tweetId = body["tweetId"] as? String ?? ""
+                    let handle = body["handle"] as? String ?? ""
+                    let label = body["label"] as? String ?? "HD"
+                    Task { @MainActor in
+                        await videoDownloader.downloadAndSave(
+                            urlString: url,
+                            tweetId: tweetId,
+                            handle: handle,
+                            label: label,
+                            saveToPhotos: true
+                        )
+                    }
+                }
+            case "organicBatch":
+                guard let raw = body["tweets"] as? [[String: Any]],
+                      let data = try? JSONSerialization.data(withJSONObject: raw),
+                      let tweets = try? JSONDecoder().decode([OrganicTweet].self, from: data) else { return }
+                settings.ingestOrganicTweets(tweets)
+                Task { @MainActor in
+                    let verdicts = await slopBrain.classifyBatch(tweets, settings: settings, telemetry: telemetry)
+                    if !verdicts.isEmpty { pushVerdicts(verdicts) }
+                }
+            default:
+                if let events = body["events"] as? [[String: Any]] { settings.record(events); return }
+                if let reason = body["reason"] as? String {
+                    settings.record([["reason": reason, "entryId": body["entryId"] as? String ?? "", "snippet": body["snippet"] as? String ?? ""]])
+                }
+            }
+        }
+
+        private func pushVerdicts(_ verdicts: [SlopVerdict]) {
+            guard let data = try? JSONEncoder().encode(verdicts),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            webView?.evaluateJavaScript("window.__xgateApplyVerdicts && window.__xgateApplyVerdicts(\(json));") { _, _ in }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            refreshControl?.endRefreshing()
+            webView.scrollView.refreshControl?.endRefreshing()
+            guard webView === self.webView else { return }
+            let extra = listsManager.aggregatedJSRules()
+            let json = settings.jsConfigJSON(extraBlockedURLs: extra.blockedURLs, extraCosmeticCSS: extra.cosmeticCSS, extraMutedHandles: extra.mutedHandles, extraMutedKeywords: extra.mutedKeywords)
+            lastConfigJSON = json
+            lastPushedRevision = listsManager.rulesRevision
+            webView.evaluateJavaScript("window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));") { _, _ in }
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            refreshControl?.endRefreshing()
+            webView.scrollView.refreshControl?.endRefreshing()
+        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            refreshControl?.endRefreshing()
+            webView.scrollView.refreshControl?.endRefreshing()
+        }
+        private var popupWebViews: [WKWebView] = []
+        @objc private func closeTopPopup() {
+            if let top = popupWebViews.popLast() {
+                top.superview?.removeFromSuperview()
+                top.removeFromSuperview()
+            }
+        }
+        func webViewDidClose(_ webView: WKWebView) {
+            popupWebViews.removeAll { $0 === webView }
+            if let container = webView.superview, container !== self.webView {
+                container.removeFromSuperview()
+            } else {
+                webView.removeFromSuperview()
+            }
+        }
+        func isAllowedHost(_ url: URL) -> Bool {
+            let host = url.host?.lowercased() ?? ""
+            return [
+                "x.com", "twitter.com",
+                "google.com", "accounts.google.com", "accounts.youtube.com",
+                "gstatic.com", "googleusercontent.com",
+                "apple.com", "appleid.apple.com", "icloud.com",
+                "challenges.cloudflare.com", "arkoselabs.com",
+                "hcaptcha.com", "recaptcha.net"
+            ].contains { host == $0 || host.hasSuffix("." + $0) }
+        }
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let url = navigationAction.request.url else { decisionHandler(.allow); return }
+            if ["about", "data", "blob"].contains(url.scheme) { decisionHandler(.allow); return }
+            guard url.scheme == "http" || url.scheme == "https" else { decisionHandler(.allow); return }
+            // Keep all OAuth redirects inside popup webviews intact.
+            if webView !== self.webView { decisionHandler(.allow); return }
+            let allowed = isAllowedHost(url)
+            if allowed && navigationAction.navigationType != .linkActivated { decisionHandler(.allow); return }
+            if !allowed { onExternalLink(url); decisionHandler(.cancel); return }
+            decisionHandler(.allow)
+        }
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            let url = navigationAction.request.url
+            let isInline = url == nil || url?.scheme == "about" || (url.map { isAllowedHost($0) } ?? false) || webView !== self.webView
+            if isInline {
+                let osVersion = UIDevice.current.systemVersion
+                configuration.applicationNameForUserAgent = "Version/\(osVersion) Mobile/15E148 Safari/604.1"
+                configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+                let container = UIView(frame: webView.bounds)
+                container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                container.backgroundColor = .black
+                let child = WKWebView(frame: container.bounds, configuration: configuration)
+                child.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                child.uiDelegate = self
+                child.navigationDelegate = self
+                child.backgroundColor = .black
+                container.addSubview(child)
+                let close = UIButton(type: .system)
+                close.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+                close.tintColor = .white
+                close.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+                close.layer.cornerRadius = 18
+                close.translatesAutoresizingMaskIntoConstraints = false
+                close.addTarget(self, action: #selector(closeTopPopup), for: .touchUpInside)
+                container.addSubview(close)
+                NSLayoutConstraint.activate([
+                    close.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 10),
+                    close.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+                    close.widthAnchor.constraint(equalToConstant: 36),
+                    close.heightAnchor.constraint(equalToConstant: 36)
+                ])
+                webView.addSubview(container)
+                popupWebViews.append(child)
+                // Do NOT call child.load(...) here — WebKit natively loads navigationAction.request preserving window.opener & OAuth state.
+                return child
+            }
+            if let url { onExternalLink(url) }
+            return nil
+        }
+    }
+}

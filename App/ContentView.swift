@@ -1,0 +1,187 @@
+import Foundation
+import SwiftUI
+import SafariServices
+
+private let xgateAmber = Color(red: 1.0, green: 0.65, blue: 0.0)
+
+struct ContentView: View {
+    @StateObject private var settings = FilterSettings()
+    @StateObject private var telemetry = TelemetryStore()
+    @StateObject private var slopBrain = SlopBrain()
+    @StateObject private var feedCurator = FeedCurator()
+    @StateObject private var listsManager = FilterListsManager()
+    @StateObject private var videoDownloader = VideoDownloader()
+    @State private var fallbackShareItem: IdentifiableURL?
+    @State private var reloadTrigger = 0
+    @State private var showSheet = false
+    @State private var selectedTab: ControlTab = .live
+    @State private var navigateTarget: URL?
+    @State private var safariURL: SafariURL?
+    @State private var capsuleOffset: CGSize = .zero
+    @State private var capsuleDragStart: CGSize = .zero
+    @State private var activePost: ActivePostContext? = nil
+    @State private var quickBlockPost: ActivePostContext? = nil
+    @State private var hidePostID: String? = nil
+
+    private static let capsuleSize = CGSize(width: 172, height: 38)
+    private static let capsuleTrailing: CGFloat = 14
+    private static let capsuleBottom: CGFloat = 136
+    private var capsuleWidth: CGFloat { activePost == nil ? Self.capsuleSize.width : 214 }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .bottomTrailing) {
+                Color.black.ignoresSafeArea()
+                XWebView(settings: settings, telemetry: telemetry, listsManager: listsManager, slopBrain: slopBrain, videoDownloader: videoDownloader, navigateTarget: $navigateTarget,
+                         reloadTrigger: $reloadTrigger, hidePostID: $hidePostID,
+                         onActivePost: { activePost = $0 }, onQuickBlockPost: { quickBlockPost = $0 }) { url in safariURL = SafariURL(url: url) }
+                    .ignoresSafeArea(edges: .bottom)
+                HStack(spacing: 7) {
+                    Button {
+                        selectedTab = .live
+                        showSheet = true
+                    } label: {
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(settings.enabled ? Color.green : xgateAmber)
+                                .frame(width: 7, height: 7)
+                                .shadow(color: (settings.enabled ? Color.green : xgateAmber).opacity(0.7), radius: 4)
+                            Text("🛡️").font(.caption)
+                            Text("\(settings.totalBlocked)")
+                                .font(.caption.bold()).monospacedDigit()
+                                .lineLimit(1).minimumScaleFactor(0.75)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("X Gate, \(settings.totalBlocked) blocked. Open controls")
+                    Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 14)
+                    if activePost != nil {
+                        Button {
+                            quickBlockPost = activePost
+                        } label: {
+                            Image(systemName: "nosign")
+                                .font(.caption.bold())
+                                .foregroundStyle(.red)
+                                .frame(width: 22, height: 22)
+                                .background(Circle().fill(Color.red.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.opacity.combined(with: .scale))
+                        .accessibilityLabel("Inspect or hide this post")
+                        Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 14)
+                            .transition(.opacity)
+                    }
+                    Button {
+                        selectedTab = .live
+                        showSheet = true
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "sparkles").font(.caption.bold())
+                            if slopBrain.isClassifying {
+                                ProgressView().scaleEffect(0.55).frame(width: 14, height: 14)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open controls")
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .fixedSize()
+                .frame(height: Self.capsuleSize.height)
+                .background(Capsule().fill(Color.black.opacity(0.5)))
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                .animation(.snappy(duration: 0.2), value: activePost)
+                .offset(capsuleOffset)
+                .gesture(
+                    DragGesture()
+                        .onChanged { value in
+                            let proposed = CGSize(
+                                width: capsuleDragStart.width + value.translation.width,
+                                height: capsuleDragStart.height + value.translation.height
+                            )
+                            capsuleOffset = clampedCapsuleOffset(proposed, in: proxy)
+                        }
+                        .onEnded { _ in capsuleDragStart = capsuleOffset }
+                )
+                .padding(.trailing, Self.capsuleTrailing)
+                .padding(.bottom, Self.capsuleBottom)
+                .accessibilityElement(children: .contain)
+                .accessibilityHint("Drag to reposition")
+            }
+        }
+        .overlay(alignment: .top) {
+            if let msg = videoDownloader.toastMessage {
+                HStack(spacing: 8) {
+                    if videoDownloader.isDownloading {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: videoDownloader.toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(videoDownloader.toastIsError ? Color.red : Color.green)
+                    }
+                    Text(msg).font(.caption.bold()).foregroundStyle(.white).lineLimit(2)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Color.black.opacity(0.55), in: Capsule())
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                .padding(.top, 12)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.25), value: videoDownloader.toastMessage)
+        .onChange(of: videoDownloader.fallbackShareURL) { _, url in
+            if let url { fallbackShareItem = IdentifiableURL(url: url) }
+        }
+        .task {
+            slopBrain.refreshAppleIntelligenceStatus()
+            if listsManager.subscriptions.contains(where: { $0.enabled && $0.lastUpdated == nil }) {
+                await listsManager.refreshAllEnabled()
+            } else {
+                await listsManager.recompileWebKitRules()
+            }
+        }
+        .sheet(isPresented: $showSheet) {
+            ControlPlaneView(settings: settings, telemetry: telemetry, listsManager: listsManager, slopBrain: slopBrain, feedCurator: feedCurator, videoDownloader: videoDownloader,
+                             selectedTab: $selectedTab,
+                             reload: { reloadTrigger += 1 },
+                             onOpenURL: { url in navigateTarget = url })
+        }
+        .sheet(item: $quickBlockPost) { post in
+            PostActionSheet(post: post, settings: settings, telemetry: telemetry, videoDownloader: videoDownloader, onHidePost: { id in hidePostID = id })
+        }
+        .sheet(item: $fallbackShareItem, onDismiss: { videoDownloader.fallbackShareURL = nil }) { item in
+            ActivityShareSheet(url: item.url)
+        }
+        .sheet(item: $safariURL) { item in SafariView(url: item.url) }
+    }
+
+    private func clampedCapsuleOffset(_ proposed: CGSize, in proxy: GeometryProxy) -> CGSize {
+        let baseLeft = proxy.size.width - Self.capsuleTrailing - capsuleWidth
+        let baseTop = proxy.size.height - Self.capsuleBottom - Self.capsuleSize.height
+        let baseRight = baseLeft + capsuleWidth
+        let baseBottom = baseTop + Self.capsuleSize.height
+        let minX = proxy.safeAreaInsets.leading + 8 - baseLeft
+        let maxX = proxy.size.width - proxy.safeAreaInsets.trailing - 8 - baseRight
+        let minY = proxy.safeAreaInsets.top + 8 - baseTop
+        let maxY = proxy.size.height - proxy.safeAreaInsets.bottom - 8 - baseBottom
+        return CGSize(
+            width: min(max(proposed.width, min(minX, maxX)), max(minX, maxX)),
+            height: min(max(proposed.height, min(minY, maxY)), max(minY, maxY))
+        )
+    }
+}
+
+struct SafariURL: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+struct SafariView: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
+    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
+}
