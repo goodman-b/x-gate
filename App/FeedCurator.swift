@@ -200,11 +200,11 @@ final class FeedCurator: ObservableObject {
         case .auto:
             let appleResults = await tryApple()
             if !appleResults.isEmpty { curated = appleResults; backend = "Apple AI" }
-            else if let byoResults = await tryBYO(), !byoResults.isEmpty { curated = byoResults; backend = "BYO Model" }
+            else { let byoResults = await tryBYO(); if !byoResults.isEmpty { curated = byoResults; backend = "BYO Model" } }
         case .byoOpenAI:
             let byoResults = await tryBYO()
             if !byoResults.isEmpty { curated = byoResults; backend = "BYO Model" }
-            else if let appleResults = await tryApple(), !appleResults.isEmpty { curated = appleResults; backend = "Apple AI" }
+            else { let appleResults = await tryApple(); if !appleResults.isEmpty { curated = appleResults; backend = "Apple AI" } }
         case .fleetJudge, .off:
             curated = localCuration(newest, topics: topics)
             backend = "Local"

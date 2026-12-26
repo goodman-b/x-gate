@@ -25,7 +25,7 @@ struct ContentView: View {
     @State private var hidePostID: String? = nil
     @State private var fallbackShareTask: Task<Void, Never>? = nil
 
-    enum ActiveSheet: Identifiable {
+    enum ActiveSheet: Identifiable, Equatable {
         case controlPlane
         case postAction(ActivePostContext)
         case share(URL)
