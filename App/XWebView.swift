@@ -37,13 +37,17 @@ struct XWebView: UIViewRepresentable {
     @Binding var navigateTarget: URL?
     @Binding var reloadTrigger: Int
     @Binding var hidePostID: String?
+    @Binding var canGoBack: Bool
+    @Binding var backTrigger: Int
+    @Binding var homeTrigger: Int
     var onActivePost: (ActivePostContext?) -> Void = { _ in }
     var onQuickBlockPost: (ActivePostContext) -> Void = { _ in }
+    var onCanGoBackChange: (Bool) -> Void = { _ in }
     var onExternalLink: (URL) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(settings: settings, telemetry: telemetry, listsManager: listsManager, slopBrain: slopBrain, videoDownloader: videoDownloader, onExternalLink: onExternalLink,
-                    onActivePost: onActivePost, onQuickBlockPost: onQuickBlockPost)
+                    onActivePost: onActivePost, onQuickBlockPost: onQuickBlockPost, onCanGoBackChange: onCanGoBackChange)
     }
 
     func currentConfigJSON() -> String {
@@ -107,6 +111,20 @@ struct XWebView: UIViewRepresentable {
             context.coordinator.lastReload = reloadTrigger
             webView.reload()
         }
+        if context.coordinator.lastBackTrigger != backTrigger {
+            context.coordinator.lastBackTrigger = backTrigger
+            context.coordinator.handleBack()
+        }
+        if context.coordinator.lastHomeTrigger != homeTrigger {
+            context.coordinator.lastHomeTrigger = homeTrigger
+            context.coordinator.handleHome()
+        }
+        let newCanGoBack = webView.canGoBack
+        if context.coordinator.lastCanGoBack != newCanGoBack {
+            context.coordinator.lastCanGoBack = newCanGoBack
+            let callback = onCanGoBackChange
+            DispatchQueue.main.async { callback(newCanGoBack) }
+        }
         if context.coordinator.lastRulesRevision != listsManager.rulesRevision {
             context.coordinator.lastRulesRevision = listsManager.rulesRevision
             let ucc = webView.configuration.userContentController
@@ -138,14 +156,18 @@ struct XWebView: UIViewRepresentable {
         let onExternalLink: (URL) -> Void
         let onActivePost: (ActivePostContext?) -> Void
         let onQuickBlockPost: (ActivePostContext) -> Void
+        let onCanGoBackChange: (Bool) -> Void
         weak var webView: WKWebView?
         var refreshControl: UIRefreshControl?
+        var lastBackTrigger = -1
+        var lastHomeTrigger = -1
         var lastReload = -1
         var lastConfigJSON: String?
         var lastRulesRevision = -1
         var lastPushedRevision = -1
+        var lastCanGoBack: Bool? = nil
         init(settings: FilterSettings, telemetry: TelemetryStore, listsManager: FilterListsManager, slopBrain: SlopBrain, videoDownloader: VideoDownloader, onExternalLink: @escaping (URL) -> Void,
-             onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void) {
+             onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void, onCanGoBackChange: @escaping (Bool) -> Void) {
             self.settings = settings
             self.telemetry = telemetry
             self.listsManager = listsManager
@@ -154,6 +176,24 @@ struct XWebView: UIViewRepresentable {
             self.onExternalLink = onExternalLink
             self.onActivePost = onActivePost
             self.onQuickBlockPost = onQuickBlockPost
+            self.onCanGoBackChange = onCanGoBackChange
+        }
+        private func reportCanGoBack() {
+            let newVal = webView?.canGoBack ?? false
+            guard newVal != lastCanGoBack else { return }
+            lastCanGoBack = newVal
+            DispatchQueue.main.async { self.onCanGoBackChange(newVal) }
+        }
+        private func closeAllPopups() { while let top = popupWebViews.popLast() { top.removeFromSuperview(); top.superview?.removeFromSuperview() } }
+        func handleBack() {
+            if !popupWebViews.isEmpty { closeTopPopup(); return }
+            if let webView, webView.canGoBack { webView.goBack() } else if let home = URL(string: "https://x.com/home") { webView?.load(URLRequest(url: home)) }
+            reportCanGoBack()
+        }
+        func handleHome() {
+            closeAllPopups()
+            if let home = URL(string: "https://x.com/home") { webView?.load(URLRequest(url: home)) }
+            reportCanGoBack()
         }
         @objc func refresh(_ sender: UIRefreshControl) { webView?.reload() }
 
@@ -282,7 +322,9 @@ struct XWebView: UIViewRepresentable {
             webView?.evaluateJavaScript("window.__xgateApplyVerdicts && window.__xgateApplyVerdicts(\(json));") { _, _ in }
         }
 
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { reportCanGoBack() }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            reportCanGoBack()
             refreshControl?.endRefreshing()
             webView.scrollView.refreshControl?.endRefreshing()
             guard webView === self.webView else { return }
@@ -293,10 +335,12 @@ struct XWebView: UIViewRepresentable {
             webView.evaluateJavaScript("window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));") { _, _ in }
         }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            reportCanGoBack()
             refreshControl?.endRefreshing()
             webView.scrollView.refreshControl?.endRefreshing()
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            reportCanGoBack()
             refreshControl?.endRefreshing()
             webView.scrollView.refreshControl?.endRefreshing()
         }
@@ -330,6 +374,11 @@ struct XWebView: UIViewRepresentable {
             guard let url = navigationAction.request.url else { decisionHandler(.allow); return }
             if ["about", "data", "blob"].contains(url.scheme) { decisionHandler(.allow); return }
             guard url.scheme == "http" || url.scheme == "https" else { decisionHandler(.allow); return }
+            if url.host?.lowercased().hasSuffix("video.twimg.com") == true {
+                decisionHandler(.cancel)
+                Task { @MainActor in await videoDownloader.downloadAndSave(urlString: url.absoluteString, tweetId: "", handle: "", label: "HD", saveToPhotos: true) }
+                return
+            }
             // Keep all OAuth redirects inside popup webviews intact.
             if webView !== self.webView { decisionHandler(.allow); return }
             let allowed = isAllowedHost(url)
@@ -352,6 +401,7 @@ struct XWebView: UIViewRepresentable {
                 child.uiDelegate = self
                 child.navigationDelegate = self
                 child.backgroundColor = .black
+                child.allowsBackForwardNavigationGestures = true
                 container.addSubview(child)
                 let close = UIButton(type: .system)
                 close.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
@@ -367,7 +417,7 @@ struct XWebView: UIViewRepresentable {
                     close.widthAnchor.constraint(equalToConstant: 36),
                     close.heightAnchor.constraint(equalToConstant: 36)
                 ])
-                webView.addSubview(container)
+                (webView.superview ?? webView).addSubview(container)
                 popupWebViews.append(child)
                 // Do NOT call child.load(...) here — WebKit natively loads navigationAction.request preserving window.opener & OAuth state.
                 return child

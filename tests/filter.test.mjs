@@ -422,7 +422,7 @@ test("Bypass enabled:false passes everything untouched", () => {
 });
 test("organicBatch dedupes by id and emits exact fields", () => {
   api.resetSessionState();
-  const d = wrap([makeEntry("tweet-42", { text: "hello world", handle: "bob", displayName: "Bob", bio: "dev", likes: 3 })]);
+  const d = wrap([makeEntry("tweet-42", { text: "hello world this is a longer organic post", handle: "bob", displayName: "Bob", bio: "dev", likes: 3 })]);
   const first = api.filterGraphQLPayload(d);
   assert.equal(first.organicBatch.length, 1);
   assert.deepEqual(Object.keys(first.organicBatch[0]).sort(), ["bio", "createdAt", "displayName", "handle", "hasCommunityNote", "hasMedia", "id", "isBlue", "isQuote", "isRepost", "isReply", "likes", "surface", "text", "url", "views"].sort());
@@ -564,7 +564,7 @@ function adaptivePayload() {
     globalObjects: {
       tweets: {
         "111": { id_str: "111", full_text: "follow for follow", user_id_str: "u1", created_at: "Wed Oct 10 20:19:24 +0000 2018", favorite_count: 1 },
-        "222": { id_str: "222", full_text: "hello from legacy search", user_id_str: "u2", created_at: "Wed Oct 10 20:19:24 +0000 2018", favorite_count: 2 },
+        "222": { id_str: "222", full_text: "hello from legacy search results here", user_id_str: "u2", created_at: "Wed Oct 10 20:19:24 +0000 2018", favorite_count: 2 },
       },
       users: { u1: { screen_name: "sloppy", name: "Sloppy" }, u2: { screen_name: "bob", name: "Bob" } },
     },
@@ -609,7 +609,7 @@ test("adaptive.json intercepted by XHR with surface=search", () => {
 });
 test("organicBatch tweets carry surface; blocked (xgate-blocked) events carry surface", () => {
   api.resetSessionState();
-  const d = wrap([makeEntry("tweet-org", { restId: "9001", text: "organic", handle: "bob" })]);
+  const d = wrap([makeEntry("tweet-org", { restId: "9001", text: "organic post with enough text here", handle: "bob" })]);
   const r = api.filterGraphQLPayload(d, {}, { url: "https://x.com/i/api/graphql/abc/TweetDetail" });
   assert.equal(r.organicBatch[0]?.surface, "tweet_detail");
   const d2 = wrap([{ entryId: "promoted-tweet-1", content: {} }]);
@@ -714,4 +714,54 @@ test("quoted_status_result video harvested keyed by quoted id", () => {
   api.filterGraphQLPayload(wrap([videoEntry("tweet-v8", { restId: "v8", variants: [V.p720], quoted })]), { videoQuality: "highest" });
   assert.equal(api.videoMediaMap.get("q1").url, V.p1080.url);
   assert.equal(api.videoMediaMap.get("v8").url, V.p720.url);
+});
+
+test("retweeted_status_result video populates videoMediaMap under both outer and inner IDs", () => {
+  api.resetSessionState();
+  const inner = { rest_id: "inner-rt-1", legacy: { full_text: "inner video", extended_entities: { media: [{ type: "video", video_info: { variants: [{ ...V.p720 }, { ...V.p1080 }] } }] } } };
+  const outer = { __typename: "Tweet", rest_id: "outer-rt-1", core: { user_results: { result: { core: { screen_name: "alice" } } } },
+    legacy: { full_text: "RT @orig: inner video" }, retweeted_status_result: { result: inner } };
+  api.filterGraphQLPayload(wrap([{ entryId: "tweet-rt", content: { entryType: "TimelineTimelineItem", itemContent: { __typename: "TimelineTweet", tweet_results: { result: outer } } } }]), { videoQuality: "highest" });
+  assert.equal(api.videoMediaMap.get("inner-rt-1").url, V.p1080.url);
+  assert.equal(api.videoMediaMap.get("outer-rt-1").url, V.p1080.url);
+});
+test("note_tweet long-form text extracted into organicBatch despite t.co-only full_text", () => {
+  api.resetSessionState();
+  const entry = makeEntry("tweet-note-long", { restId: "note-1", text: "https://t.co/abc123", handle: "bob" });
+  entry.content.itemContent.tweet_results.result.note_tweet = { note_tweet_results: { result: { text: "This is a long-form note with plenty of real text for classification." } } };
+  const r = api.filterGraphQLPayload(wrap([entry]));
+  assert.equal(r.organicBatch.length, 1);
+  assert.equal(r.organicBatch[0].text, "This is a long-form note with plenty of real text for classification.");
+});
+test("empty and media-only tweets are not sent to organicBatch", () => {
+  api.resetSessionState();
+  const d = wrap([
+    makeEntry("tweet-empty", { restId: "empty-1", text: "", handle: "bob" }),
+    makeEntry("tweet-media-only", { restId: "media-1", text: "https://t.co/abc123", handle: "bob" }),
+  ]);
+  assert.equal(api.filterGraphQLPayload(d).organicBatch.length, 0);
+});
+test("postContextFromArticle picks <time> parent status link over quoted tweet link", () => {
+  const quoted = { href: "https://x.com/quoted/status/222", getAttribute: (k) => k === "href" ? "/quoted/status/222" : null };
+  const primary = { href: "https://x.com/alice/status/111", getAttribute: (k) => k === "href" ? "/alice/status/111" : null };
+  const art = {
+    querySelector: (sel) => {
+      if (sel === "time") return { parentNode: primary };
+      if (sel.includes("User-Name")) return { querySelector: () => null };
+      return null;
+    },
+    querySelectorAll: () => [quoted, primary],
+  };
+  const ctx = api.extractPostContext(art);
+  assert.equal(ctx.id, "111");
+  assert.equal(ctx.handle, "alice");
+});
+test("findArticleVideoFallback finds video.twimg.com mp4 from DOM", () => {
+  const art = { querySelectorAll: (sel) => {
+    assert.equal(sel, "video, video source");
+    return [{ currentSrc: "", getAttribute: () => "https://video.twimg.com/ext_tw_video/1/pu/vid/1280x720/v720.mp4" }];
+  } };
+  const info = api.findArticleVideoFallback(art);
+  assert.equal(info.url, "https://video.twimg.com/ext_tw_video/1/pu/vid/1280x720/v720.mp4");
+  assert.equal(info.label, "720p");
 });

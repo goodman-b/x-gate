@@ -344,6 +344,16 @@ final class TelemetryStore: ObservableObject {
     }
 
     nonisolated static func deviceModelIdentifier() -> String {
+        #if canImport(Darwin)
+        var size = 0
+        if sysctlbyname("hw.machine", nil, &size, nil, 0) == 0 && size > 0 {
+            var buffer = [CChar](repeating: 0, count: size)
+            if sysctlbyname("hw.machine", &buffer, &size, nil, 0) == 0 {
+                let value = String(cString: buffer)
+                if !value.isEmpty { return value }
+            }
+        }
+        #endif
         var systemInfo = utsname()
         let value = withUnsafePointer(to: &systemInfo.machine) { ptr in
             ptr.withMemoryRebound(to: CChar.self, capacity: Int(_SYS_NAMELEN)) { String(cString: $0) }

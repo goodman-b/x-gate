@@ -28,9 +28,12 @@ struct IdentifiableURL: Identifiable {
 
 struct ActivityShareSheet: UIViewControllerRepresentable {
     let url: URL
+    var onComplete: (() -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        vc.completionWithItemsHandler = { _, _, _, _ in DispatchQueue.main.async { onComplete?() } }
+        return vc
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
@@ -167,6 +170,12 @@ struct ControlPlaneView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Home") {
+                        if let url = URL(string: "https://x.com/home") { onOpenURL(url) }
+                        dismiss()
+                    }
+                }
             }
         }
         .preferredColorScheme(.dark)
@@ -364,7 +373,7 @@ struct ControlPlaneView: View {
             .padding(.bottom, 32)
         }
         .background(Color.black)
-        .sheet(item: $shareSheetItem) { item in ActivityShareSheet(url: item.url) }
+        .sheet(item: $shareSheetItem) { item in ActivityShareSheet(url: item.url, onComplete: { shareSheetItem = nil }) }
     }
 
     private func kpiTile(_ label: String, _ value: Int, _ tint: Color) -> some View {
