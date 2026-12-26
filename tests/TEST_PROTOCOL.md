@@ -1,4 +1,4 @@
-# X Gate v2.5 — Test Protocol
+# X Gate v2.6.1 — Test Protocol
 
 Friend-shareable QA & verification protocol. No private IPs, hostnames, device
 names, passcodes, or secrets appear in this document — use placeholders such as
@@ -19,7 +19,7 @@ Requires only Node.js (≥ 18) — no npm install, no network, no external files
 The suite is fully self-contained: all GraphQL fixtures are inline, anonymized
 builders in the test file itself.
 
-**Acceptance:** 54 tests, 0 fail. (`# tests 54 / # pass 54 / # fail 0` at time
+**Acceptance:** 59 tests, 0 fail. (`# tests 59 / # pass 59 / # fail 0` at time
 of writing — the count may grow; the fail count must stay 0.)
 
 Coverage checklist (verify by name in the TAP output):
@@ -162,7 +162,13 @@ this file). Log in with a throwaway test account.
    - Config JSON export → import round-trip restores settings; **Keychain
      secrets are never exported** (grep the exported file for key values).
 
-### 3.12 Video Quality Picker & 1-Tap Download (`↓`)
+### 3.12 Curated Topic Follow Lists & Floating Pill `‹ Back` / `Home` Escape (v2.6.1)
+
+1. **Follow Lists:** enter a topic, tap **Discover** — high-signal accounts appear as cards (handle, signal badge, post count) with **Profile** / **+ Add**; **+ Add** files the account into a list (or creates one).
+2. **Live feed:** open a list's live feed → a chronological `(from:...)` search of only those accounts, latest first.
+3. **Floating pill:** on the Home feed with no popups, `‹ Back` is hidden; navigating to a profile / thread shows `‹ Back`; returning to Home hides it again. **Home** returns to the top-level feed from anywhere, including popups.
+
+### 3.13 Video Quality Picker & 1-Tap Download (`↓`)
 
 1. **Picker:** Settings → **Video Playback & Downloads** shows all five
    options — **Max** / **1080p** / **720p** / **480p** / **Auto**. Selecting

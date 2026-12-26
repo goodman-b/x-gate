@@ -44,6 +44,15 @@ The `Auto` chain falls through in order, using the first engine that can answer:
 - Tap the in-feed **`↓`** button on any video post to save the highest available MP4 to Photos (or the Share Sheet if Photos access is denied) — one tap, no browser, no watermark.
 - `Save Video` is also inside the `PostActionSheet` (via the `⊘` button) for posts where the in-feed button isn't handy.
 
+### Curated Topic Follow Lists (v2.6.1)
+
+- **Discover** high-signal accounts by topic from collected posts — one tap adds them to a follow list.
+- Open a 1-tap chronological live feed per list via a `(from:...)` search, so you see only those accounts, latest first.
+
+### Floating Pill `‹ Back` / `Home` Escape (v2.6.1)
+
+- The floating `‹ Back` pill hides on the main Home feed (no popups) and appears as soon as you navigate away; `Home` always returns to the top-level feed.
+
 ### AI Curated Digest Tab
 
 A topic-driven feed synthesized from your session — your interests, distilled into a digest instead of an endless scroll.
@@ -96,7 +105,7 @@ New here? Follow the friend-friendly setup guide: **[docs/SETUP.md](docs/SETUP.m
 node --test tests/filter.test.mjs
 ```
 
-54 JS tests, 0 fail (v2.5). No dependencies — Node's built-in test runner only.
+59 JS tests, 0 fail (v2.6.1). No dependencies — Node's built-in test runner only.
 
 ## Telemetry & Evaluation
 

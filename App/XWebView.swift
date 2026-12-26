@@ -91,6 +91,9 @@ struct XWebView: UIViewRepresentable {
         context.coordinator.canGoBackObservation = webView.observe(\.canGoBack, options: [.initial, .new]) { [weak coordinator = context.coordinator] wv, _ in
             Task { @MainActor in coordinator?.reportCanGoBack(wv.canGoBack) }
         }
+        context.coordinator.urlObservation = webView.observe(\.url, options: [.new]) { [weak coordinator = context.coordinator] _, _ in
+            Task { @MainActor in coordinator?.reportCanGoBack() }
+        }
         context.coordinator.lastReload = reloadTrigger
         if let homeURL = URL(string: "https://x.com/home") {
             webView.load(URLRequest(url: homeURL))
@@ -166,6 +169,7 @@ struct XWebView: UIViewRepresentable {
         var lastPushedRevision = -1
         var lastCanGoBack: Bool? = nil
         var canGoBackObservation: NSKeyValueObservation?
+        var urlObservation: NSKeyValueObservation?
         var lastNavigateTarget: URL?
         init(settings: FilterSettings, telemetry: TelemetryStore, listsManager: FilterListsManager, slopBrain: SlopBrain, videoDownloader: VideoDownloader, onExternalLink: @escaping (URL) -> Void,
              onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void, onCanGoBackChange: @escaping (Bool) -> Void) {
@@ -180,7 +184,10 @@ struct XWebView: UIViewRepresentable {
             self.onCanGoBackChange = onCanGoBackChange
         }
         func reportCanGoBack(_ value: Bool? = nil) {
-            let newVal = !popupWebViews.isEmpty || (value ?? webView?.canGoBack ?? false)
+            let path = webView?.url?.path ?? ""
+            let isHome = path == "/home" || path == "/"
+            let rawCanGoBack = value ?? webView?.canGoBack ?? false
+            let newVal = !popupWebViews.isEmpty || (rawCanGoBack && !isHome)
             guard newVal != lastCanGoBack else { return }
             lastCanGoBack = newVal
             DispatchQueue.main.async { self.onCanGoBackChange(newVal) }

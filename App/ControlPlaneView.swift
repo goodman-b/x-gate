@@ -328,7 +328,7 @@ struct ControlPlaneView: View {
                             TextField("Username (optional)", text: $settings.telemetryUser)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                                 .textFieldStyle(.roundedBorder)
-                            SecureField("Password / Bearer Token (Keychain)", text: $settings.telemetrySecret)
+                            SecureField("", text: $settings.telemetrySecret, prompt: Text("Password / Token (Keychain)").foregroundColor(.white.opacity(0.45)))
                                 .textFieldStyle(.roundedBorder)
                             Toggle("Auto-Sync Every 15 Events", isOn: $settings.telemetryAutoSync)
                             HStack(spacing: 10) {
@@ -371,7 +371,7 @@ struct ControlPlaneView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 32)
+            .padding(.bottom, 76)
         }
         .background(Color.black)
         .sheet(item: $shareSheetItem) { item in ActivityShareSheet(url: item.url, onComplete: { shareSheetItem = nil }) }
@@ -669,7 +669,7 @@ struct ControlPlaneView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 32)
+            .padding(.bottom, 76)
         }
         .background(Color.black)
         .overlay(alignment: .bottom) {
@@ -708,7 +708,7 @@ struct ControlPlaneView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 32)
+            .padding(.bottom, 76)
         }
         .background(Color.black)
         .sheet(isPresented: $showAddList) { AddCustomListSheet(listsManager: listsManager) }
@@ -723,8 +723,8 @@ struct ControlPlaneView: View {
                     Button {
                         if let url = topicLists.searchURLForTopic(discoverTopic) { onOpenURL(url); dismiss() }
                     } label: {
-                        Label("Scan X Search", systemImage: "magnifyingglass")
-                            .font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 38)
+                        Label("Scan X", systemImage: "magnifyingglass")
+                            .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, minHeight: 38)
                     }
                     .buttonStyle(.bordered)
                     .disabled(topicLists.searchURLForTopic(discoverTopic) == nil)
@@ -734,8 +734,8 @@ struct ControlPlaneView: View {
                         topicLists.discoverAccounts(for: discoverTopic, from: settings.feedBuffer,
                                                     blockedEvents: settings.recentEvents, mutedHandles: muted)
                     } label: {
-                        Label("Find Accounts", systemImage: "person.2.wave.2")
-                            .font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 38)
+                        Label("Discover", systemImage: "person.2.wave.2")
+                            .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, minHeight: 38)
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(discoverTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -779,12 +779,12 @@ struct ControlPlaneView: View {
     private func suggestionCard(_ suggestion: AccountSuggestion) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("@\(suggestion.handle)").font(.subheadline.bold()).foregroundStyle(.white)
-                if !suggestion.displayName.isEmpty { Text(suggestion.displayName).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                Text("@\(suggestion.handle)").font(.subheadline.bold()).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer()
                 Text(String(format: "%.1f", suggestion.signalScore)).font(.caption2.bold()).monospacedDigit()
                     .padding(.horizontal, 7).padding(.vertical, 3).background(Color.blue.opacity(0.15), in: Capsule()).foregroundStyle(.blue)
             }
+            Text("\(suggestion.displayName) · \(suggestion.organicCount) post\(suggestion.organicCount == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             if !suggestion.bio.isEmpty { Text(suggestion.bio).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             if !suggestion.matchedTerms.isEmpty {
                 Text("Matches: \(suggestion.matchedTerms.joined(separator: ", "))").font(.caption2).foregroundStyle(.teal)
@@ -792,7 +792,7 @@ struct ControlPlaneView: View {
             if !suggestion.sampleText.isEmpty { Text(suggestion.sampleText).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             HStack(spacing: 8) {
                 if let url = topicLists.profileURL(for: suggestion.handle) {
-                    Button { onOpenURL(url); dismiss() } label: { Text("Profile").font(.caption.bold()).frame(minWidth: 64, minHeight: 30) }
+                    Button { onOpenURL(url); dismiss() } label: { Text("Profile").font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 30) }
                         .buttonStyle(.bordered)
                 }
                 Menu {
@@ -811,11 +811,9 @@ struct ControlPlaneView: View {
                         }
                     }
                 } label: {
-                    Text("+ Add").font(.caption.bold()).frame(minWidth: 64, minHeight: 30)
+                    Text("+ Add").font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 30)
                 }
                 .buttonStyle(.borderedProminent)
-                Spacer()
-                Text("\(suggestion.organicCount) posts").font(.caption2).foregroundStyle(.secondary)
             }
         }
         .padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12))
@@ -947,7 +945,7 @@ struct ControlPlaneView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 32)
+            .padding(.bottom, 76)
     }
 
     private func listCard(_ sub: FilterListSubscription, isCustom: Bool = false) -> some View {
@@ -1144,7 +1142,7 @@ struct ControlPlaneView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 32)
+            .padding(.bottom, 76)
         }
         .background(Color.black)
     }
@@ -1202,7 +1200,7 @@ struct ControlPlaneView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 32)
+            .padding(.bottom, 76)
         }
         .background(Color.black)
     }
@@ -1405,7 +1403,7 @@ struct PostActionSheet: View {
                     }
                 }
                 .padding(16)
-                .padding(.bottom, 32)
+                .padding(.bottom, 76)
             }
             .background(Color.black)
             .navigationTitle("Post Actions")
@@ -1495,7 +1493,7 @@ struct AddCustomListSheet: View {
                     }
                 }
                 .padding(16)
-                .padding(.bottom, 32)
+                .padding(.bottom, 76)
             }
             .background(Color.black)
             .navigationTitle("New List")
