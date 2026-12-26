@@ -207,7 +207,7 @@ FROM xgate.events GROUP BY surface, decision ORDER BY surface, n DESC;
 
 -- 2. Precision / recall proxy: blocked posts later revealed (FP) vs missed slop (FN)
 SELECT
-  countIf(decision IN ('hide', 'collapse')) AS blocked,
+  countIf(decision IN ('ai_slop', 'slop', 'ad', 'clutter')) AS blocked,
   countIf(user_action = 'revealed_fp') AS false_positives,
   countIf(user_action = 'manual_fn') AS false_negatives,
   round(100.0 * false_positives / greatest(blocked, 1), 2) AS fp_rate_pct
@@ -216,7 +216,7 @@ FROM xgate.events;
 -- 3. FP / FN rate by engine and surface
 SELECT engine, surface,
   count() AS n,
-  round(100.0 * countIf(user_action = 'revealed_fp') / greatest(countIf(decision IN ('hide','collapse')), 1), 2) AS fp_pct,
+  round(100.0 * countIf(user_action = 'revealed_fp') / greatest(countIf(decision IN ('ai_slop', 'slop', 'ad', 'clutter')), 1), 2) AS fp_pct,
   round(100.0 * countIf(user_action = 'manual_fn') / greatest(count(), 1), 2) AS fn_pct
 FROM xgate.events GROUP BY engine, surface ORDER BY engine, surface;
 
@@ -224,8 +224,8 @@ FROM xgate.events GROUP BY engine, surface ORDER BY engine, surface;
 SELECT
   countIf(surface LIKE 'home%') AS home_events,
   countIf(surface = 'search') AS search_events,
-  round(100.0 * countIf(surface LIKE 'home%' AND decision IN ('hide','collapse')) / greatest(home_events, 1), 2) AS home_slop_pct,
-  round(100.0 * countIf(surface = 'search' AND decision IN ('hide','collapse')) / greatest(search_events, 1), 2) AS search_slop_pct
+  round(100.0 * countIf(surface LIKE 'home%' AND decision IN ('ai_slop', 'slop', 'ad', 'clutter')) / greatest(home_events, 1), 2) AS home_slop_pct,
+  round(100.0 * countIf(surface = 'search' AND decision IN ('ai_slop', 'slop', 'ad', 'clutter')) / greatest(search_events, 1), 2) AS search_slop_pct
 FROM xgate.events;
 
 -- 5. Apple Intelligence latency p50 / p95 (and all-engine comparison)

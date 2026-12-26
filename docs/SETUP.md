@@ -12,6 +12,9 @@ Two ways to get X Gate on your iPhone. Option A is the simplest if you have a Ma
 - XcodeGen: `brew install xcodegen`
 - An iPhone with **Developer Mode** enabled (`Settings → Privacy & Security → Developer Mode`)
 
+> Runtime note: builds cleanly on Xcode 16+ / 26+ / 27+.
+> On-device Apple Intelligence requires iPhone 15 Pro+ on iOS 26+.
+
 ### 2. Clone and generate the project
 
 ```sh
@@ -26,10 +29,10 @@ open XGate.xcodeproj
 The checked-in `project.yml` uses a placeholder bundle ID. Give yours a unique one before building — change `PRODUCT_BUNDLE_IDENTIFIER` (and `bundleIdPrefix`, if you like) to something like:
 
 ```yaml
-PRODUCT_BUNDLE_IDENTIFIER: app.xgate.client
+PRODUCT_BUNDLE_IDENTIFIER: com.yourname.xgate
 ```
 
-…or just set it in Xcode under **Signing & Capabilities** for the `XGate` target. A unique Bundle ID is required if you ever install the app more than one way.
+After editing `project.yml`, re-run `xcodegen generate` before building. …or just set it in Xcode under **Signing & Capabilities** for the `XGate` target. A unique Bundle ID is required if you ever install the app more than one way.
 
 ### 4. Sign with your Apple ID and Run
 

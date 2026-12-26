@@ -184,13 +184,15 @@ enum FilterListParser {
 @MainActor
 final class FilterListsManager: ObservableObject {
     @Published var subscriptions: [FilterListSubscription]
-    @Published var isRefreshing: Bool = false
+    @Published private(set) var refreshingIDs: Set<String> = []
+    var isRefreshing: Bool { !refreshingIDs.isEmpty }
     @Published var compiledRuleList: WKContentRuleList? = nil
     @Published var compiledDomainCount: Int = 0
     @Published var lastStatus: String = "Built-in rules active"
     @Published var rulesRevision: Int = 0
 
     private var parsedCache: [String: ParsedFilterList] = [:]
+    private var compileGeneration: Int = 0
 
     var storageDirectory: URL {
         (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -263,7 +265,8 @@ final class FilterListsManager: ObservableObject {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
-            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return nil }
+            guard data.count <= 10_000_000 else { return nil }
+            guard let text = String(data: data, encoding: .utf8) else { return nil }
             let kind = sub.kind
             let parsed: ParsedFilterList = await Task.detached { FilterListParser.parse(text: text, kind: kind) }.value
             return parsed
@@ -274,11 +277,12 @@ final class FilterListsManager: ObservableObject {
 
     @discardableResult
     private func refreshSubscription(_ sub: FilterListSubscription) async -> Bool {
-        guard let parsed = await fetchAndParse(sub) else {
+        guard let parsed = await fetchAndParse(sub), parsed.totalRuleCount > 0 else {
             if let idx = subscriptions.firstIndex(where: { $0.id == sub.id }) {
                 subscriptions[idx].lastError = "Fetch failed for \(sub.name)"
                 persist()
             }
+            lastStatus = "Fetch failed for \(sub.name) \u{2014} keeping last good list"
             return false
         }
         persistCache(parsed, for: sub.id)
@@ -295,28 +299,29 @@ final class FilterListsManager: ObservableObject {
         guard let idx = subscriptions.firstIndex(where: { $0.id == id }) else { return }
         subscriptions[idx].enabled.toggle()
         persist()
-        if subscriptions[idx].enabled, subscriptions[idx].lastUpdated == nil, parsedCache[id] == nil {
-            isRefreshing = true
+        if subscriptions[idx].enabled, parsedCache[id] == nil {
+            refreshingIDs.insert(id)
             await refreshSubscription(subscriptions[idx])
-            isRefreshing = false
+            refreshingIDs.remove(id)
         }
         await recompileWebKitRules()
     }
 
     func refresh(id: String) async {
         guard let sub = subscriptions.first(where: { $0.id == id }) else { return }
-        isRefreshing = true
+        refreshingIDs.insert(id)
         await refreshSubscription(sub)
-        isRefreshing = false
+        refreshingIDs.remove(id)
         await recompileWebKitRules()
     }
 
     func refreshAllEnabled() async {
-        isRefreshing = true
-        for sub in subscriptions.filter({ $0.enabled }) {
+        let enabled = subscriptions.filter({ $0.enabled })
+        for sub in enabled { refreshingIDs.insert(sub.id) }
+        for sub in enabled {
             await refreshSubscription(sub)
+            refreshingIDs.remove(sub.id)
         }
-        isRefreshing = false
         await recompileWebKitRules()
     }
 
@@ -332,9 +337,9 @@ final class FilterListsManager: ObservableObject {
         let sub = FilterListSubscription(id: UUID().uuidString, name: trimmedName, subtitle: "Custom list", url: trimmedURL, kind: kind, isBuiltIn: false, enabled: true, ruleCount: 0, lastUpdated: nil, lastError: nil)
         subscriptions.append(sub)
         persist()
-        isRefreshing = true
+        refreshingIDs.insert(sub.id)
         await refreshSubscription(sub)
-        isRefreshing = false
+        refreshingIDs.remove(sub.id)
         await recompileWebKitRules()
         return nil
     }
@@ -366,6 +371,8 @@ final class FilterListsManager: ObservableObject {
     // MARK: - WebKit compilation
 
     func recompileWebKitRules() async {
+        compileGeneration += 1
+        let myGeneration = compileGeneration
         var domains: [String] = []
         var seen = Set<String>()
         for sub in subscriptions where sub.enabled {
@@ -376,6 +383,7 @@ final class FilterListsManager: ObservableObject {
                 domains.append(domain)
             }
         }
+        let truncated = domains.count > 35_000
         let capped = Array(domains.prefix(35_000))
         guard !capped.isEmpty else {
             compiledRuleList = nil
@@ -388,7 +396,7 @@ final class FilterListsManager: ObservableObject {
         rules.reserveCapacity(capped.count)
         for domain in capped {
             let escaped = domain.replacingOccurrences(of: ".", with: "\\.")
-            let pattern = "^https?://+([^:/]+\\.)?\(escaped)[:/?#]"
+            let pattern = "^https?://([^:/]+\\.)*\(escaped)[:/?#]"
             rules.append([
                 "trigger": ["url-filter": pattern],
                 "action": ["type": "block"]
@@ -406,16 +414,16 @@ final class FilterListsManager: ObservableObject {
                 else { continuation.resume(returning: .failure(error ?? NSError(domain: "FilterListsManager", code: -1))) }
             }
         }
+        guard myGeneration == compileGeneration else { return }
         switch result {
         case .success(let list):
             compiledRuleList = list
             compiledDomainCount = capped.count
-            lastStatus = "\(capped.count) domains from \(subscriptions.filter { $0.enabled }.count) list(s) active"
+            lastStatus = truncated ? "\(capped.count) domains (truncated from \(domains.count) \u{2014} 35,000 cap) from \(subscriptions.filter { $0.enabled }.count) list(s) active" : "\(capped.count) domains from \(subscriptions.filter { $0.enabled }.count) list(s) active"
         case .failure(let error):
             print("XGate WebKit compile failed: \(error.localizedDescription) (\(error))")
-            compiledRuleList = nil
-            compiledDomainCount = 0
-            lastStatus = "Rule compile failed: \(error.localizedDescription)"
+            // Preserve last-good compiledRuleList / compiledDomainCount.
+            lastStatus = "Rule compile failed: \(error.localizedDescription) \u{2014} keeping last good list"
         }
         rulesRevision += 1
     }

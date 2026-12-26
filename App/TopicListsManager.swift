@@ -16,13 +16,17 @@ struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
         self.createdAt = createdAt
     }
 
+    static func isValidHandle(_ h: String) -> Bool {
+        guard (1...15).contains(h.count) else { return false }
+        return h.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+    }
+
     static func normalize(_ handles: [String]) -> [String] {
         var seen = Set<String>()
         var result: [String] = []
         for raw in handles {
-            let handle = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                .drop(while: { $0 == "@" }).lowercased()
-            guard !handle.isEmpty, seen.insert(handle).inserted else { continue }
+            let handle = normalize(raw)
+            guard isValidHandle(handle), seen.insert(handle).inserted else { continue }
             result.append(handle)
         }
         return result
@@ -31,6 +35,28 @@ struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
     static func normalize(_ handle: String) -> String {
         handle.trimmingCharacters(in: .whitespacesAndNewlines)
             .drop(while: { $0 == "@" }).lowercased()
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, topic, handles, createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try container.decode(String.self, forKey: .name)
+        topic = try container.decode(String.self, forKey: .topic)
+        handles = Self.normalize(try container.decodeIfPresent([String].self, forKey: .handles) ?? [])
+        createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(topic, forKey: .topic)
+        try container.encode(handles, forKey: .handles)
+        try container.encode(createdAt, forKey: .createdAt)
     }
 }
 
@@ -53,14 +79,27 @@ final class TopicListsManager: ObservableObject {
     }
     @Published var suggestions: [AccountSuggestion] = []
     @Published var lastDiscoveryTopic: String = ""
+    @Published var discoverTopic: String = ""
 
     private let defaults = UserDefaults.standard
     private let storageKey = "xgate.topicFollowLists"
 
     init() {
-        if let data = defaults.data(forKey: storageKey),
-           let decoded = try? JSONDecoder().decode([TopicFollowList].self, from: data) {
+        guard let data = defaults.data(forKey: storageKey) else { return }
+        if let decoded = try? JSONDecoder().decode([TopicFollowList].self, from: data) {
             lists = decoded
+            return
+        }
+        // Resilient fallback: decode element-by-element so one corrupt
+        // entry never wipes all saved lists.
+        if let array = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+            var recovered: [TopicFollowList] = []
+            for element in array {
+                guard let elementData = try? JSONSerialization.data(withJSONObject: element),
+                      let list = try? JSONDecoder().decode(TopicFollowList.self, from: elementData) else { continue }
+                recovered.append(list)
+            }
+            lists = recovered
         }
     }
 
@@ -84,7 +123,7 @@ final class TopicListsManager: ObservableObject {
     }
 
     func liveFeedURL(for list: TopicFollowList) -> URL? {
-        let handles = Array(list.handles.prefix(15))
+        let handles = Array(Self.normalize(list.handles).prefix(15))
         guard !handles.isEmpty else { return nil }
         let query = "(" + handles.map { "from:\($0)" }.joined(separator: " OR ") + ")"
         var components = URLComponents(string: "https://x.com/search")
@@ -97,8 +136,10 @@ final class TopicListsManager: ObservableObject {
 
     func profileURL(for handle: String) -> URL? {
         let clean = TopicFollowList.normalize(handle)
-        guard !clean.isEmpty else { return nil }
-        return URL(string: "https://x.com/\(clean)")
+        guard TopicFollowList.isValidHandle(clean) else { return nil }
+        var components = URLComponents(string: "https://x.com/")
+        components?.path = "/" + clean
+        return components?.url
     }
 
     // MARK: - Discovery
@@ -106,6 +147,7 @@ final class TopicListsManager: ObservableObject {
     func discoverAccounts(for topic: String, from tweets: [OrganicTweet], blockedEvents: [BlockedEvent], mutedHandles: [String]) {
         let trimmedTopic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
         lastDiscoveryTopic = trimmedTopic
+        discoverTopic = trimmedTopic
         let keywords = Self.topicKeywords(for: trimmedTopic)
         let slopCategories: Set<String> = ["slop", "ai_slop", "ad"]
         var slopHandles = Set<String>()
@@ -118,10 +160,13 @@ final class TopicListsManager: ObservableObject {
             if !normalized.isEmpty { slopHandles.insert(normalized) }
         }
 
+        var seenTweetIDs: Set<String> = []
         var grouped: [String: [OrganicTweet]] = [:]
         for tweet in tweets {
+            guard seenTweetIDs.insert(tweet.id).inserted,
+                  !tweet.isRepost, !tweet.isQuote, !tweet.hasCommunityNote else { continue }
             let handle = TopicFollowList.normalize(tweet.handle)
-            guard !handle.isEmpty, !slopHandles.contains(handle) else { continue }
+            guard TopicFollowList.isValidHandle(handle), !slopHandles.contains(handle) else { continue }
             grouped[handle, default: []].append(tweet)
         }
 
@@ -141,13 +186,14 @@ final class TopicListsManager: ObservableObject {
                 for keyword in keywords where Self.containsKeyword(keyword, in: haystack) {
                     matched.insert(keyword)
                 }
-                engagement += log10(Double(max(tweet.likes, 0)) + 1)
+                engagement += min(8.0, log10(Double(max(tweet.likes, 0)) + 1))
                 let length = tweet.text.trimmingCharacters(in: .whitespacesAndNewlines).count
                 if length >= 25 { meaningfulCount += 1; depth += min(Double(length), 300) / 300 }
             }
             let postBonus = min(Double(authorTweets.count), 5) * 0.5
+            let meanEngagement = authorTweets.isEmpty ? 0 : engagement / Double(authorTweets.count)
             let depthScore = authorTweets.isEmpty ? 0 : depth / Double(authorTweets.count)
-            let score = Double(matched.count) * 5 + engagement + postBonus + depthScore * 2
+            let score = Double(matched.count) * 5 + meanEngagement + postBonus + depthScore * 2
                 + (meaningfulCount > 0 ? 1 : 0)
             ranked.append(AccountSuggestion(
                 handle: handle,
@@ -167,7 +213,11 @@ final class TopicListsManager: ObservableObject {
             if !matching.isEmpty { ranked = matching }
             // Otherwise keep all clean high-signal authors (matchedTerms empty).
         }
-        suggestions = Array(ranked.sorted { $0.signalScore > $1.signalScore }.prefix(15))
+        suggestions = Array(ranked.sorted {
+            if $0.signalScore != $1.signalScore { return $0.signalScore > $1.signalScore }
+            if $0.organicCount != $1.organicCount { return $0.organicCount > $1.organicCount }
+            return $0.handle < $1.handle
+        }.prefix(15))
     }
 
     // MARK: - CRUD
@@ -183,12 +233,14 @@ final class TopicListsManager: ObservableObject {
         return list
     }
 
-    func addHandle(_ handle: String, to listId: String) {
+    @discardableResult
+    func addHandle(_ handle: String, to listId: String) -> Bool {
         let normalized = TopicFollowList.normalize(handle)
-        guard !normalized.isEmpty,
+        guard TopicFollowList.isValidHandle(normalized),
               let index = lists.firstIndex(where: { $0.id == listId }),
-              !lists[index].handles.contains(normalized) else { return }
+              !lists[index].handles.contains(normalized) else { return false }
         lists[index].handles.append(normalized)
+        return true
     }
 
     func removeHandle(_ handle: String, from listId: String) {

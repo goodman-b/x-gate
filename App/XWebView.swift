@@ -37,7 +37,6 @@ struct XWebView: UIViewRepresentable {
     @Binding var navigateTarget: URL?
     @Binding var reloadTrigger: Int
     @Binding var hidePostID: String?
-    @Binding var canGoBack: Bool
     @Binding var backTrigger: Int
     @Binding var homeTrigger: Int
     var onActivePost: (ActivePostContext?) -> Void = { _ in }
@@ -68,7 +67,7 @@ struct XWebView: UIViewRepresentable {
         if let jsURL = Bundle.main.url(forResource: "x-gate-filter", withExtension: "js"),
            let js = try? String(contentsOf: jsURL, encoding: .utf8) {
             let script = "window.__XGATE_CONFIG__ = \(currentConfigJSON());\n\(js)"
-            controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+            controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         let handler = WeakScriptMessageHandler()
         handler.owner = context.coordinator
@@ -94,11 +93,23 @@ struct XWebView: UIViewRepresentable {
         context.coordinator.urlObservation = webView.observe(\.url, options: [.new]) { [weak coordinator = context.coordinator] _, _ in
             Task { @MainActor in coordinator?.reportCanGoBack() }
         }
+        context.coordinator.lastBackTrigger = backTrigger
+        context.coordinator.lastHomeTrigger = homeTrigger
         context.coordinator.lastReload = reloadTrigger
         if let homeURL = URL(string: "https://x.com/home") {
             webView.load(URLRequest(url: homeURL))
         }
         return webView
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.canGoBackObservation?.invalidate()
+        coordinator.canGoBackObservation = nil
+        coordinator.urlObservation?.invalidate()
+        coordinator.urlObservation = nil
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "xGate")
+        uiView.stopLoading()
+        coordinator.closeAllPopups()
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
@@ -108,8 +119,13 @@ struct XWebView: UIViewRepresentable {
                 if navigateTarget == target { navigateTarget = nil; context.coordinator.lastNavigateTarget = nil }
             }
             if let host = target.host?.lowercased(), host == "x.com" || host.hasSuffix(".x.com") || host == "twitter.com" || host.hasSuffix(".twitter.com") {
-                let escaped = target.absoluteString.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-                webView.evaluateJavaScript("window.__xgateNavigate && window.__xgateNavigate(\"\(escaped)\");") { _, _ in }
+                if let data = try? JSONEncoder().encode(target.absoluteString), let jsonLiteral = String(data: data, encoding: .utf8) {
+                    webView.evaluateJavaScript("window.__xgateNavigate && window.__xgateNavigate(\(jsonLiteral));") { result, error in
+                        if error != nil || !(result as? Bool ?? false) { webView.load(URLRequest(url: target)) }
+                    }
+                } else {
+                    webView.load(URLRequest(url: target))
+                }
             } else {
                 webView.load(URLRequest(url: target))
             }
@@ -199,9 +215,13 @@ struct XWebView: UIViewRepresentable {
                 container.removeFromSuperview()
             }
         }
-        private func closeAllPopups() { while let top = popupWebViews.popLast() { removePopup(top) }; reportCanGoBack() }
+        func closeAllPopups() { while let top = popupWebViews.popLast() { removePopup(top) }; reportCanGoBack() }
         func handleBack() {
-            if !popupWebViews.isEmpty { closeTopPopup(); return }
+            if let top = popupWebViews.last {
+                if top.canGoBack { top.goBack() } else { popupWebViews.removeLast(); removePopup(top) }
+                reportCanGoBack()
+                return
+            }
             if let webView, webView.canGoBack { webView.goBack() } else if let home = URL(string: "https://x.com/home") { webView?.load(URLRequest(url: home)) }
             reportCanGoBack()
         }
@@ -218,14 +238,26 @@ struct XWebView: UIViewRepresentable {
             if let i = body["score"] as? Int { return Double(i) }
             return nil
         }
+        private func flagValue(_ value: Any?) -> Int {
+            if let b = value as? Bool { return b ? 1 : 0 }
+            if let n = value as? NSNumber { return n.intValue }
+            if let i = value as? Int { return i }
+            return 0
+        }
         private func recordBlockedEvent(_ body: [String: Any]) {
             let reason = body["reason"] as? String ?? "slop"
             let category = body["category"] as? String ?? reason
             let surface = body["surface"] as? String ?? "unknown"
-            let tweetID = body["tweetId"] as? String ?? body["entryId"] as? String ?? ""
+            let rawTid = (body["tweetId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let entryId = (body["entryId"] as? String ?? "")
+            let tweetID = rawTid.isEmpty ? entryId : rawTid
             let handle = body["handle"] as? String ?? ""
             let snippet = body["snippet"] as? String ?? ""
             let score = scoreValue(body)
+            let isBlue = flagValue(body["isBlue"])
+            let isReply = flagValue(body["isReply"])
+            let isRepost = flagValue(body["isRepost"])
+            let hasMedia = flagValue(body["hasMedia"])
             settings.record(category: category, count: 1, reason: reason,
                             handle: handle, snippet: snippet, tweetId: tweetID,
                             score: score, surface: surface)
@@ -238,10 +270,10 @@ struct XWebView: UIViewRepresentable {
                 surface: surface,
                 tweet_id: tweetID,
                 handle: handle,
-                is_blue: 0,
-                is_reply: 0,
-                is_repost: 0,
-                has_media: 0,
+                is_blue: isBlue,
+                is_reply: isReply,
+                is_repost: isRepost,
+                has_media: hasMedia,
                 snippet: snippet,
                 decision: category,
                 engine: engine,
@@ -257,6 +289,9 @@ struct XWebView: UIViewRepresentable {
             return try? JSONDecoder().decode(ActivePostContext.self, from: data)
         }
         func handle(_ message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame,
+                  let host = message.frameInfo.request.url?.host?.lowercased(),
+                  host == "x.com" || host.hasSuffix(".x.com") || host == "twitter.com" || host.hasSuffix(".twitter.com") else { return }
             guard let body = message.body as? [String: Any] else { return }
             switch body["type"] as? String {
             case "blocked", "xgate-blocked":
@@ -385,7 +420,7 @@ struct XWebView: UIViewRepresentable {
             if ["about", "data", "blob"].contains(url.scheme) { decisionHandler(.allow); return }
             guard url.scheme == "http" || url.scheme == "https" else { decisionHandler(.allow); return }
             let host = url.host?.lowercased() ?? ""
-            if host == "video.twimg.com" || host.hasSuffix(".video.twimg.com") {
+            if (host == "video.twimg.com" || host.hasSuffix(".video.twimg.com")) && url.pathExtension.lowercased() == "mp4" {
                 if webView !== self.webView {
                     popupWebViews.removeAll { $0 === webView }
                     removePopup(webView)
@@ -397,7 +432,8 @@ struct XWebView: UIViewRepresentable {
             }
             // Keep all OAuth redirects inside popup webviews intact.
             if webView !== self.webView { decisionHandler(.allow); return }
-            let allowed = isAllowedHost(url)
+            let isTcoRedirect = (host == "t.co" || host.hasSuffix(".t.co")) && navigationAction.navigationType != .linkActivated
+            let allowed = isAllowedHost(url) || isTcoRedirect
             if allowed && navigationAction.navigationType != .linkActivated { decisionHandler(.allow); return }
             if !allowed { onExternalLink(url); decisionHandler(.cancel); return }
             decisionHandler(.allow)

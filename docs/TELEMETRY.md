@@ -40,7 +40,7 @@ Every event has exactly these 17 fields (the same shape used for local files, Cl
 | `is_repost` | int | 1 if a repost, else 0 |
 | `has_media` | int | 1 if the post has media, else 0 |
 | `snippet` | string | Up to 240 chars of post text (empty if snippets are off) |
-| `decision` | string | e.g. `ai_slop`, `organic_pass`, `user_feedback` |
+| `decision` | string | One of `ai_slop`, `slop`, `ad`, `clutter`, `organic_pass`, `user_feedback` |
 | `engine` | string | e.g. `apple_ai`, `byo_openai`, `byo_anthropic`, `heuristic` |
 | `score` | number | Slop score, 0–1 |
 | `reason` | string | Why it was flagged / kept |
@@ -50,7 +50,7 @@ Every event has exactly these 17 fields (the same shape used for local files, Cl
 Example line:
 
 ```json
-{"ts":"2026-01-15 12:04:31.123","device":"iPhone17,2","app_version":"2.4.0 (24)","surface":"home","tweet_id":"1234567890","handle":"example","is_blue":0,"is_reply":0,"is_repost":0,"has_media":0,"snippet":"...","decision":"ai_slop","engine":"apple_ai","score":0.91,"reason":"engagement_bait","latency_ms":142.0,"user_action":""}
+{"ts":"2026-01-15 12:04:31.123","device":"iPhone17,2","app_version":"2.7.0 (29)","surface":"home","tweet_id":"1234567890","handle":"example","is_blue":0,"is_reply":0,"is_repost":0,"has_media":0,"snippet":"...","decision":"ai_slop","engine":"apple_ai","score":0.91,"reason":"engagement_bait","latency_ms":142.0,"user_action":""}
 ```
 
 ## Portable export — zero infrastructure
@@ -65,10 +65,10 @@ Analyze it locally with `jq`:
 ```sh
 # How many events, and how many were flagged as slop?
 jq -s 'length' XGate-telemetry.jsonl
-jq -s '[.[] | select(.decision == "ai_slop")] | length' XGate-telemetry.jsonl
+jq -s '[.[] | select(.decision == "ai_slop" or .decision == "slop" or .decision == "ad" or .decision == "clutter")] | length' XGate-telemetry.jsonl
 
 # Slop rate by surface (Home vs Search)
-jq -r '[.surface, (.decision == "ai_slop")] | @tsv' XGate-telemetry.jsonl \
+jq -r '[.surface, (.decision == "ai_slop" or .decision == "slop" or .decision == "ad" or .decision == "clutter")] | @tsv' XGate-telemetry.jsonl \
   | sort | uniq -c | sort -rn
 ```
 
@@ -78,7 +78,7 @@ Or with Python, for a quick precision/recall proxy from your taps:
 import json
 
 events = [json.loads(line) for line in open("XGate-telemetry.jsonl")]
-flagged = [e for e in events if e["decision"] == "ai_slop"]
+flagged = [e for e in events if e["decision"] in ("ai_slop", "slop", "ad", "clutter")]
 fp = [e for e in flagged if e["user_action"] == "false_positive"]
 fn = [e for e in events if e["user_action"] == "false_negative"]
 
@@ -138,11 +138,11 @@ Tap **Test** (hits `GET /ping`) and **Sync Now**. With *Auto-Sync Every 15 Event
 ```sql
 -- Precision / recall proxy from your taps (false_positive / false_negative)
 SELECT
-    countIf(decision = 'ai_slop') AS flagged,
-    countIf(decision = 'ai_slop' AND user_action = 'false_positive') AS false_positives,
+    countIf(decision IN ('ai_slop', 'slop', 'ad', 'clutter')) AS flagged,
+    countIf(decision IN ('ai_slop', 'slop', 'ad', 'clutter') AND user_action = 'false_positive') AS false_positives,
     countIf(user_action = 'false_negative') AS false_negatives,
-    1 - countIf(decision = 'ai_slop' AND user_action = 'false_positive')
-        / nullIf(countIf(decision = 'ai_slop'), 0) AS precision_proxy,
+    1 - countIf(decision IN ('ai_slop', 'slop', 'ad', 'clutter') AND user_action = 'false_positive')
+        / nullIf(countIf(decision IN ('ai_slop', 'slop', 'ad', 'clutter')), 0) AS precision_proxy,
     countIf(user_action IN ('false_positive', 'false_negative')) AS labelled
 FROM xgate.events;
 ```
@@ -164,8 +164,8 @@ SELECT
     multiIf(lower(surface) LIKE '%search%', 'search',
             lower(surface) LIKE '%home%', 'home', 'other') AS bucket,
     count() AS events,
-    countIf(decision = 'ai_slop') AS slop,
-    round(100.0 * countIf(decision = 'ai_slop') / count(), 1) AS slop_pct
+    countIf(decision IN ('ai_slop', 'slop', 'ad', 'clutter')) AS slop,
+    round(100.0 * countIf(decision IN ('ai_slop', 'slop', 'ad', 'clutter')) / count(), 1) AS slop_pct
 FROM xgate.events
 GROUP BY bucket
 ORDER BY events DESC;
@@ -199,7 +199,7 @@ Any endpoint that accepts JSON works. The app sends:
     {
       "ts": "2026-01-15 12:04:31.123",
       "device": "iPhone17,2",
-      "app_version": "2.4.0 (24)",
+      "app_version": "2.7.0 (29)",
       "surface": "home",
       "tweet_id": "1234567890",
       "handle": "example",

@@ -26,16 +26,20 @@ struct ContentView: View {
     @State private var fallbackShareTask: Task<Void, Never>? = nil
 
     enum ActiveSheet: Identifiable, Equatable {
-        case controlPlane
-        case postAction(ActivePostContext)
-        case share(URL)
-        case safari(URL)
+        case controlPlane(UUID)
+        case postAction(ActivePostContext, UUID)
+        case share(URL, UUID)
+        case safari(URL, UUID)
+        static func controlPlane() -> ActiveSheet { .controlPlane(UUID()) }
+        static func postAction(_ post: ActivePostContext) -> ActiveSheet { .postAction(post, UUID()) }
+        static func share(_ url: URL) -> ActiveSheet { .share(url, UUID()) }
+        static func safari(_ url: URL) -> ActiveSheet { .safari(url, UUID()) }
         var id: String {
             switch self {
-            case .controlPlane: return "controlPlane"
-            case .postAction(let post): return "postAction-\(post.id)"
-            case .share(let url): return "share-\(url.absoluteString)"
-            case .safari(let url): return "safari-\(url.absoluteString)"
+            case .controlPlane(let uuid): return "controlPlane-\(uuid.uuidString)"
+            case .postAction(let post, let uuid): return "postAction-\(post.id)-\(uuid.uuidString)"
+            case .share(let url, let uuid): return "share-\(url.absoluteString)-\(uuid.uuidString)"
+            case .safari(let url, let uuid): return "safari-\(url.absoluteString)-\(uuid.uuidString)"
             }
         }
     }
@@ -50,7 +54,7 @@ struct ContentView: View {
             ZStack(alignment: .bottomTrailing) {
                 Color.black.ignoresSafeArea()
                 XWebView(settings: settings, telemetry: telemetry, listsManager: listsManager, slopBrain: slopBrain, videoDownloader: videoDownloader, navigateTarget: $navigateTarget,
-                         reloadTrigger: $reloadTrigger, hidePostID: $hidePostID, canGoBack: $canGoBack, backTrigger: $backTrigger, homeTrigger: $homeTrigger,
+                         reloadTrigger: $reloadTrigger, hidePostID: $hidePostID, backTrigger: $backTrigger, homeTrigger: $homeTrigger,
                          onActivePost: { activePost = $0 }, onQuickBlockPost: { activeSheet = .postAction($0) }, onCanGoBackChange: { canGoBack = $0 }) { url in activeSheet = .safari(url) }
                     .ignoresSafeArea(edges: .bottom)
                 HStack(spacing: 7) {
@@ -66,7 +70,7 @@ struct ContentView: View {
                     }
                     Button {
                         selectedTab = .live
-                        activeSheet = .controlPlane
+                        activeSheet = .controlPlane()
                     } label: {
                         HStack(spacing: 7) {
                             Circle()
@@ -80,7 +84,7 @@ struct ContentView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("X Gate, \(settings.totalBlocked) blocked. Open controls")
+                    .accessibilityLabel("Live controls, \(settings.totalBlocked) blocked")
                     Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 14)
                     if activePost != nil {
                         Button {
@@ -100,7 +104,7 @@ struct ContentView: View {
                     }
                     Button {
                         selectedTab = .live
-                        activeSheet = .controlPlane
+                        activeSheet = .controlPlane()
                     } label: {
                         HStack(spacing: 7) {
                             Image(systemName: "sparkles").font(.caption.bold())
@@ -110,7 +114,7 @@ struct ContentView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Open controls")
+                    .accessibilityLabel("AI controls")
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
@@ -137,6 +141,14 @@ struct ContentView: View {
                 .padding(.bottom, Self.capsuleBottom)
                 .accessibilityElement(children: .contain)
                 .accessibilityHint("Drag to reposition")
+            }
+            .onChange(of: proxy.size) { _, _ in
+                capsuleOffset = clampedCapsuleOffset(capsuleOffset, in: proxy)
+                capsuleDragStart = capsuleOffset
+            }
+            .onChange(of: activePost) { _, _ in
+                capsuleOffset = clampedCapsuleOffset(capsuleOffset, in: proxy)
+                capsuleDragStart = capsuleOffset
             }
         }
         .overlay(alignment: .top) {
@@ -166,7 +178,7 @@ struct ContentView: View {
             guard let url else { return }
             fallbackShareTask = Task {
                 try? await Task.sleep(for: .seconds(0.35))
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, activeSheet == nil else { return }
                 activeSheet = .share(url)
             }
         }
@@ -182,18 +194,18 @@ struct ContentView: View {
                 await listsManager.recompileWebKitRules()
             }
         }
-        .sheet(item: $activeSheet, onDismiss: { videoDownloader.fallbackShareURL = nil }) { sheet in
+        .sheet(item: $activeSheet, onDismiss: { videoDownloader.clearFallbackShare(); videoDownloader.fallbackShareURL = nil }) { sheet in
             switch sheet {
-            case .controlPlane:
+            case .controlPlane(_):
                 ControlPlaneView(settings: settings, telemetry: telemetry, listsManager: listsManager, topicLists: topicLists, slopBrain: slopBrain, feedCurator: feedCurator, videoDownloader: videoDownloader,
                                  selectedTab: $selectedTab,
                                  reload: { reloadTrigger += 1 },
                                  onOpenURL: { url in navigateTarget = url })
-            case .postAction(let post):
+            case .postAction(let post, _):
                 PostActionSheet(post: post, settings: settings, telemetry: telemetry, videoDownloader: videoDownloader, onHidePost: { id in hidePostID = id })
-            case .share(let url):
-                ActivityShareSheet(url: url, onComplete: { activeSheet = nil; videoDownloader.fallbackShareURL = nil })
-            case .safari(let url):
+            case .share(let url, _):
+                ActivityShareSheet(url: url, onComplete: { activeSheet = nil; videoDownloader.clearFallbackShare(); videoDownloader.fallbackShareURL = nil })
+            case .safari(let url, _):
                 SafariView(url: url)
             }
         }

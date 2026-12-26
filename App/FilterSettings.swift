@@ -314,7 +314,14 @@ enum KeychainStore {
         guard status == errSecItemNotFound else { return false }
         var item = query
         item[kSecValueData as String] = data
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let addStatus = SecItemAdd(item as CFDictionary, nil)
+        if addStatus == errSecSuccess { return true }
+        if addStatus == errSecDuplicateItem {
+            let attributes = [kSecValueData as String: data]
+            return SecItemUpdate(query as CFDictionary, attributes as CFDictionary) == errSecSuccess
+        }
+        return false
     }
 
     static func load(key: String) -> String {
@@ -370,13 +377,14 @@ final class FilterSettings: ObservableObject {
     @Published var byoProvider: BYOProviderPreset = .openai { didSet { defaults.set(byoProvider.rawValue, forKey: "byoProvider") } }
     @Published var byoBaseURL: String = "" { didSet { defaults.set(byoBaseURL, forKey: "byoBaseURL") } }
     @Published var byoModel: String = "" { didSet { defaults.set(byoModel, forKey: "byoModel") } }
-    @Published var byoAPIKey: String = "" { didSet { KeychainStore.save(key: "byoAPIKey", value: byoAPIKey) } }
+    @Published var byoAPIKey: String = "" { didSet { guard !isLoading else { return }; if byoAPIKey.isEmpty { KeychainStore.delete(key: "byoAPIKey") } else { KeychainStore.save(key: "byoAPIKey", value: byoAPIKey) } } }
     @Published var telemetryEnabled: Bool = true { didSet { defaults.set(telemetryEnabled, forKey: "telemetryEnabled") } }
     @Published var telemetryIncludeSnippets: Bool = true { didSet { defaults.set(telemetryIncludeSnippets, forKey: "telemetryIncludeSnippets") } }
     @Published var telemetryAutoSync: Bool = false { didSet { defaults.set(telemetryAutoSync, forKey: "telemetryAutoSync") } }
     @Published var telemetryEndpointURL: String = "" { didSet { defaults.set(telemetryEndpointURL, forKey: "telemetryEndpointURL") } }
     @Published var telemetryUser: String = "" { didSet { defaults.set(telemetryUser, forKey: "telemetryUser") } }
     @Published var telemetrySecret: String = "" { didSet {
+        guard !isLoading else { return }
         if telemetrySecret.isEmpty {
             KeychainStore.delete(key: "telemetrySecret")
         } else {
@@ -402,8 +410,11 @@ final class FilterSettings: ObservableObject {
     @Published var feedBuffer: [OrganicTweet] = []
 
     private let defaults = UserDefaults.standard
+    private var isLoading: Bool = false
 
     init() {
+        isLoading = true
+        defer { isLoading = false }
         enabled = defaults.object(forKey: "enabled") as? Bool ?? true
         stripAds = defaults.object(forKey: "stripAds") as? Bool ?? true
         stripClutter = defaults.object(forKey: "stripClutter") as? Bool ?? true
@@ -713,6 +724,16 @@ final class FilterSettings: ObservableObject {
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return false
         }
+        // Validate version if present (export format is 2; accept 1...2).
+        if let rawVersion = object["version"] {
+            guard let v = rawVersion as? NSNumber, v.intValue >= 1, v.intValue <= 2 else { return false }
+        }
+        // Reject non-http(s) URLs for URL fields (empty = clear, allowed).
+        for key in ["fleetJudgeURL", "byoBaseURL", "telemetryEndpointURL"] {
+            if let value = object[key] as? String, !value.isEmpty {
+                guard let comps = URLComponents(string: value), let scheme = comps.scheme?.lowercased(), (scheme == "http" || scheme == "https"), let host = comps.host, !host.isEmpty else { return false }
+            }
+        }
         var imported = false
 
         func importBool(_ key: String, _ assign: (Bool) -> Void) {
@@ -752,8 +773,8 @@ final class FilterSettings: ObservableObject {
         importBool("hideVanityMetrics") { hideVanityMetrics = $0 }
         importBool("hideGrokAndPremium") { hideGrokAndPremium = $0 }
         importBool("heuristicSlopEnabled") { heuristicSlopEnabled = $0 }
-        importDouble("heuristicSlopThreshold") { heuristicSlopThreshold = $0 }
-        importDouble("aiSlopThreshold") { aiSlopThreshold = $0 }
+        importDouble("heuristicSlopThreshold") { heuristicSlopThreshold = min(100, max(0, $0)) }
+        importDouble("aiSlopThreshold") { aiSlopThreshold = min(1, max(0, $0)) }
         importString("mutedKeywordsText") { mutedKeywordsText = $0 }
         importString("mutedHandlesText") { mutedHandlesText = $0 }
         importString("vipHandlesText") { vipHandlesText = $0 }

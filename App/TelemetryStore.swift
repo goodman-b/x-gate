@@ -134,8 +134,9 @@ final class TelemetryStore: ObservableObject {
                 events.removeLast()
                 return
             }
-        } else if (try? line.write(to: fileURL, options: .atomic)) != nil {
-            // Fallback when FileHandle(forWritingTo:) fails (e.g. file did not exist yet).
+        } else if !fileManager.fileExists(atPath: fileURL.path),
+                  (try? line.write(to: fileURL, options: .atomic)) != nil {
+            // Atomic write only for a not-yet-existing file; never truncate existing rows.
         } else {
             events.removeLast()
             return
@@ -204,77 +205,85 @@ final class TelemetryStore: ObservableObject {
             lastSyncStatus = "No unsynced events"
             return lastSyncStatus
         }
-
         isSyncing = true
         defer { isSyncing = false }
         let capturedGeneration = generation
         let started = Date()
         let clickHouse = Self.isClickHouseEndpoint(endpoint)
-        let requestURL: URL?
-        let body: Data?
-        if clickHouse {
-            requestURL = Self.clickHouseInsertURL(baseURL)
-            body = pending.reduce(into: Data()) { partial, event in
-                guard let line = encodedLine(event) else { return }
-                partial.append(line)
+        let chunks = stride(from: 0, to: pending.count, by: 500).map { Array(pending[$0..<min($0 + 500, pending.count)]) }
+        for chunk in chunks {
+            let requestURL: URL?
+            let body: Data?
+            if clickHouse {
+                requestURL = Self.clickHouseInsertURL(baseURL)
+                body = chunk.reduce(into: Data()) { partial, event in
+                    guard let line = encodedLine(event) else { return }
+                    partial.append(line)
+                }
+            } else {
+                requestURL = baseURL
+                struct WebhookPayload: Encodable { let events: [TelemetryEvent] }
+                body = try? JSONEncoder().encode(WebhookPayload(events: chunk))
             }
-        } else {
-            requestURL = baseURL
-            struct WebhookPayload: Encodable {
-                let events: [TelemetryEvent]
-            }
-            body = try? JSONEncoder().encode(WebhookPayload(events: pending))
-        }
-        guard let requestURL, let body else {
-            lastSyncStatus = "Sync failed · could not encode events"
-            return lastSyncStatus
-        }
-
-        var request = URLRequest(url: requestURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 20
-        request.httpBody = body
-        request.setValue(clickHouse ? "application/x-ndjson" : "application/json",
-                         forHTTPHeaderField: "Content-Type")
-        if clickHouse {
-            if !settings.telemetryUser.isEmpty {
-                request.setValue(settings.telemetryUser, forHTTPHeaderField: "X-ClickHouse-User")
-            }
-            if !settings.telemetrySecret.isEmpty {
-                request.setValue(settings.telemetrySecret, forHTTPHeaderField: "X-ClickHouse-Key")
-            }
-        } else if !settings.telemetrySecret.isEmpty {
-            request.setValue("Bearer \(settings.telemetrySecret)", forHTTPHeaderField: "Authorization")
-        }
-
-        do {
-            let (_, response) = try await URLSession.shared.data(for: request)
-            let latency = Int(Date().timeIntervalSince(started) * 1_000)
-            guard let http = response as? HTTPURLResponse else {
-                lastSyncStatus = "Sync failed · invalid response"
+            guard let requestURL, let body else {
+                lastSyncStatus = "Sync failed · could not encode events"
                 return lastSyncStatus
             }
-            guard (200..<300).contains(http.statusCode) else {
-                lastSyncStatus = "Sync failed · HTTP \(http.statusCode)"
+            var lastErrorText: String?
+            var succeeded = false
+            for attempt in 0...2 {
+                var request = URLRequest(url: requestURL)
+                request.httpMethod = "POST"
+                request.timeoutInterval = 20
+                request.httpBody = body
+                request.setValue(clickHouse ? "application/x-ndjson" : "application/json", forHTTPHeaderField: "Content-Type")
+                if clickHouse {
+                    if !settings.telemetryUser.isEmpty { request.setValue(settings.telemetryUser, forHTTPHeaderField: "X-ClickHouse-User") }
+                    if !settings.telemetrySecret.isEmpty { request.setValue(settings.telemetrySecret, forHTTPHeaderField: "X-ClickHouse-Key") }
+                } else if !settings.telemetrySecret.isEmpty {
+                    request.setValue("Bearer \(settings.telemetrySecret)", forHTTPHeaderField: "Authorization")
+                }
+                do {
+                    let (data, response) = try await URLSession.shared.data(for: request)
+                    guard let http = response as? HTTPURLResponse else {
+                        lastErrorText = "invalid response"; break
+                    }
+                    if (200..<300).contains(http.statusCode) { succeeded = true; break }
+                    let bodyText = String(data: data, encoding: .utf8) ?? ""
+                    lastErrorText = "HTTP \(http.statusCode): \(String(bodyText.prefix(140)))"
+                    if (500..<600).contains(http.statusCode), attempt < 2 {
+                        try? await Task.sleep(for: .seconds(0.5 * Double(attempt + 1)))
+                        continue
+                    }
+                    break
+                } catch {
+                    lastErrorText = xgateTelemetryConciseError(error)
+                    let isTimeout = (error as NSError).code == NSURLErrorTimedOut || (error as NSError).code == NSURLErrorNetworkConnectionLost
+                    if attempt < 2 && isTimeout {
+                        try? await Task.sleep(for: .seconds(0.5 * Double(attempt + 1)))
+                        continue
+                    }
+                    break
+                }
+            }
+            if !succeeded {
+                if generation == capturedGeneration {
+                    lastSyncStatus = "Sync failed · \(lastErrorText ?? "unknown error")"
+                }
                 return lastSyncStatus
             }
-            if generation == capturedGeneration {
-                syncedLineCount = min(events.count, start + pending.count)
-                persistWatermark()
-                lastSyncedTs = Date()
-                lastSyncAt = lastSyncedTs
-                defaults.set(lastSyncedTs?.timeIntervalSince1970 ?? 0,
-                             forKey: Self.lastSyncedTsKey)
-                refreshCounts()
-                lastSyncStatus = "Synced \(pending.count) rows · \(latency) ms"
-            }
-            return "Synced \(pending.count) rows · \(latency) ms"
-        } catch {
-            if generation == capturedGeneration {
-                lastSyncStatus = "Sync failed · \(xgateTelemetryConciseError(error))"
-            }
-            return lastSyncStatus
         }
+        let latency = Int(Date().timeIntervalSince(started) * 1_000)
+        if generation == capturedGeneration {
+            syncedLineCount = min(events.count, start + pending.count)
+            persistWatermark()
+            lastSyncedTs = Date()
+            lastSyncAt = lastSyncedTs
+            defaults.set(lastSyncedTs?.timeIntervalSince1970 ?? 0, forKey: Self.lastSyncedTsKey)
+            refreshCounts()
+            lastSyncStatus = "Synced \(pending.count) rows · \(latency) ms"
+        }
+        return "Synced \(pending.count) rows · \(latency) ms"
     }
 
     func testEndpoint(settings: FilterSettings) async -> String {
@@ -366,10 +375,15 @@ final class TelemetryStore: ObservableObject {
         #endif
     }
 
-    private static func isClickHouseEndpoint(_ urlString: String) -> Bool {
-        let value = urlString.lowercased()
-        return value.contains(":8123") || value.contains("clickhouse")
-            || value.contains("format%20jsoneachrow") || value.contains("jsoneachrow")
+    static func isClickHouseEndpoint(_ urlString: String) -> Bool {
+        guard let components = URLComponents(string: urlString) else {
+            let value = urlString.lowercased()
+            return value.contains("clickhouse")
+        }
+        if components.port == 8123 { return true }
+        if components.queryItems?.contains(where: { $0.name.lowercased() == "query" }) == true { return true }
+        if let host = components.host?.lowercased(), host.contains("clickhouse") { return true }
+        return false
     }
 
     private static func clickHouseInsertURL(_ baseURL: URL) -> URL? {
@@ -407,6 +421,9 @@ final class TelemetryStore: ObservableObject {
         try? fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         if let fileURL, !fileManager.fileExists(atPath: fileURL.path) {
             fileManager.createFile(atPath: fileURL.path, contents: nil)
+            applyFileProtection(to: fileURL)
+        } else if let fileURL {
+            applyFileProtection(to: fileURL)
         }
     }
 
@@ -421,7 +438,10 @@ final class TelemetryStore: ObservableObject {
     }
 
     private func encodedLine(_ event: TelemetryEvent) -> Data? {
-        guard var data = try? JSONEncoder().encode(event) else { return nil }
+        var sanitized = event
+        if !sanitized.score.isFinite { sanitized.score = 0 }
+        if !sanitized.latency_ms.isFinite { sanitized.latency_ms = 0 }
+        guard var data = try? JSONEncoder().encode(sanitized) else { return nil }
         data.append(0x0A)
         return data
     }
@@ -431,19 +451,28 @@ final class TelemetryStore: ObservableObject {
         let removedCount = max(0, events.count - retainedCount)
         guard removedCount > 0 else { return }
         events.removeFirst(removedCount)
-        syncedLineCount = max(0, syncedLineCount - removedCount)
-        persistWatermark()
+        let newSynced = max(0, syncedLineCount - removedCount)
         generation += 1
-        writeAllEvents()
+        if writeAllEvents() {
+            syncedLineCount = newSynced
+            persistWatermark()
+        }
     }
 
-    private func writeAllEvents() {
-        guard let fileURL else { return }
+    @discardableResult
+    private func writeAllEvents() -> Bool {
+        guard let fileURL else { return false }
         let data = events.reduce(into: Data()) { partial, event in
             guard let line = encodedLine(event) else { return }
             partial.append(line)
         }
-        try? data.write(to: fileURL, options: .atomic)
+        guard (try? data.write(to: fileURL, options: .atomic)) != nil else { return false }
+        applyFileProtection(to: fileURL)
+        return true
+    }
+
+    private func applyFileProtection(to url: URL) {
+        try? fileManager.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
     }
 
     private func persistWatermark() {
@@ -460,24 +489,33 @@ final class TelemetryStore: ObservableObject {
         var byDecision: [String: Int] = [:]
         var byEngine: [String: Int] = [:]
         var bySurface: [String: Int] = [:]
-        var falsePositives = 0
-        var falseNegatives = 0
         for event in events {
             byDecision[event.decision, default: 0] += 1
             byEngine[event.engine, default: 0] += 1
             bySurface[event.surface, default: 0] += 1
-            let action = event.user_action.lowercased()
-                .replacingOccurrences(of: "-", with: "_")
-                .replacingOccurrences(of: " ", with: "_")
-            if action == "revealed_fp" || action == "allowed_fp"
-                || action == "false_positive" || action == "falsepositive" {
+        }
+        // Dedupe by tweet_id, last action wins.
+        var lastByTweet: [String: TelemetryEvent] = [:]
+        var orderedTweets: [String] = []
+        for event in events {
+            if event.tweet_id.isEmpty { continue }
+            if lastByTweet[event.tweet_id] == nil { orderedTweets.append(event.tweet_id) }
+            lastByTweet[event.tweet_id] = event
+        }
+        var falsePositives = 0
+        var falseNegatives = 0
+        func classify(_ event: TelemetryEvent) {
+            let action = event.user_action.lowercased().replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_")
+            if action == "revealed_fp" || action == "allowed_fp" || action == "false_positive" || action == "falsepositive" {
                 falsePositives += 1
             } else if action == "manual_fn" || action == "false_negative" || action == "falsenegative" {
                 falseNegatives += 1
             }
         }
+        for id in orderedTweets { if let e = lastByTweet[id] { classify(e) } }
+        for event in events where event.tweet_id.isEmpty { classify(event) }
 
-        let latencies = events.map(\.latency_ms).sorted()
+        let latencies = events.filter { $0.latency_ms > 0 }.map(\.latency_ms).sorted()
         let average = latencies.isEmpty ? 0 : latencies.reduce(0, +) / Double(latencies.count)
         let p50: Double
         if latencies.isEmpty {
@@ -486,32 +524,24 @@ final class TelemetryStore: ObservableObject {
             let rank = Int(ceil(Double(latencies.count) * 0.5)) - 1
             p50 = latencies[max(0, min(rank, latencies.count - 1))]
         }
-        let appleLatencies = events.filter { $0.engine == "apple_ai" }.map(\.latency_ms)
-        let appleAverage = appleLatencies.isEmpty
-            ? 0
-            : appleLatencies.reduce(0, +) / Double(appleLatencies.count)
+        let appleLatencies = events.filter { $0.engine == "apple_ai" && $0.latency_ms > 0 }.map(\.latency_ms)
+        let appleAverage = appleLatencies.isEmpty ? 0 : appleLatencies.reduce(0, +) / Double(appleLatencies.count)
+        let classified: Set<String> = ["ai_slop", "organic_pass", "slop", "heuristic_slop"]
         let searchEvents = events.filter {
-            $0.surface.lowercased() == "search" && $0.decision != "user_feedback"
+            $0.surface.lowercased() == "search" && classified.contains($0.decision.lowercased())
         }
-        let searchSlop = searchEvents.filter {
-            ["ai_slop", "slop", "heuristic_slop"].contains($0.decision.lowercased())
-        }.count
+        let searchSlop = searchEvents.filter { ["ai_slop", "slop", "heuristic_slop"].contains($0.decision.lowercased()) }.count
         let searchRate = searchEvents.isEmpty ? 0 : Double(searchSlop) / Double(searchEvents.count)
-
         return TelemetrySummary(
             totalEvents: events.count,
             unsyncedCount: max(0, events.count - min(syncedLineCount, events.count)),
-            byDecision: byDecision,
-            byEngine: byEngine,
-            bySurface: bySurface,
-            falsePositives: falsePositives,
-            falseNegatives: falseNegatives,
-            avgLatencyMs: average,
-            p50LatencyMs: p50,
-            appleAIAvgLatencyMs: appleAverage,
-            searchSlopRate: searchRate
+            byDecision: byDecision, byEngine: byEngine, bySurface: bySurface,
+            falsePositives: falsePositives, falseNegatives: falseNegatives,
+            avgLatencyMs: average, p50LatencyMs: p50,
+            appleAIAvgLatencyMs: appleAverage, searchSlopRate: searchRate
         )
     }
+
 }
 
 private func xgateTelemetryHTTPURL(_ string: String) -> URL? {

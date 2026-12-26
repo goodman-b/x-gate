@@ -765,3 +765,100 @@ test("findArticleVideoFallback finds video.twimg.com mp4 from DOM", () => {
   assert.equal(info.url, "https://video.twimg.com/ext_tw_video/1/pu/vid/1280x720/v720.mp4");
   assert.equal(info.label, "720p");
 });
+
+// ---- regression: Swarm-01/02/10/11 ----
+test("XHR reuse: timeline -> non-timeline -> stub -> real timeline", async () => {
+  const FakeXHR = makeFakeXHR();
+  loadInSandbox({ XMLHttpRequest: FakeXHR });
+  const payload = wrap([tweetEntry("promoted-tweet-1", { text: "ad", handle: "adv" }), tweetEntry("tweet-1", { text: "ok", handle: "bob" })]);
+  const xhr = new FakeXHR();
+  xhr.open("GET", "https://x.com/i/api/graphql/abc/HomeTimeline");
+  xhr._raw = JSON.stringify(payload); xhr._readyState = 4; xhr._status = 200;
+  assert.ok(!xhr.responseText.includes("promoted-tweet-1"));
+  xhr.open("GET", "https://x.com/i/api/1.1/users/show.json");
+  xhr._raw = JSON.stringify(payload); xhr._readyState = 4; xhr._status = 200;
+  assert.ok(xhr.responseText.includes("promoted-tweet-1"), "non-timeline reuse returns raw");
+  xhr.open("GET", "https://x.com/i/api/1.1/promoted_content/abc.json"); xhr.send();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(xhr.responseText, "{}");
+  xhr.open("GET", "https://x.com/i/api/graphql/abc/HomeTimeline");
+  xhr._raw = JSON.stringify(payload); xhr._readyState = 4; xhr._status = 200;
+  assert.ok(!xhr.responseText.includes("promoted-tweet-1"), "stub->real reuse filters again");
+  assert.ok(xhr.responseText.includes("tweet-1"));
+});
+test("enabled:false bypasses fetch and XHR stubs", async () => {
+  const mock = async () => new Response("real-ad", { status: 200, headers: { "content-type": "application/json" } });
+  const sb = loadInSandbox({ fetch: mock, __XGATE_CONFIG__: { enabled: false } });
+  assert.equal(await (await sb.fetch("https://x.com/i/api/1.1/promoted_content/abc.json")).text(), "real-ad");
+  assert.equal(await (await sb.fetch("https://x.com/i/api/1.1/jot/client_event.json")).text(), "real-ad");
+  const FakeXHR = makeFakeXHR();
+  loadInSandbox({ XMLHttpRequest: FakeXHR, __XGATE_CONFIG__: { enabled: false } });
+  const x = new FakeXHR(); x.open("GET", "https://x.com/i/api/1.1/promoted_content/abc.json");
+  x._raw = "real-ad"; x._readyState = 4; x._status = 200; x.send();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(x.responseText, "real-ad"); assert.equal(x.readyState, 4);
+});
+test("sortHomeLatest: nested items order preserved, bare cursor-* pinned", () => {
+  const nestedOld = tweetEntry("tweet-nested-old", { text: "old nested" });
+  nestedOld.content.itemContent.tweet_results.result.legacy.created_at = "Wed Oct 10 20:19:24 +0000 2018";
+  const nestedNew = tweetEntry("tweet-nested-new", { text: "new nested" });
+  nestedNew.content.itemContent.tweet_results.result.legacy.created_at = "Fri Oct 12 20:19:24 +0000 2018";
+  const d = { data: { home: { instructions: [{ entries: [
+    makeEntry("tweet-old", { createdAt: "Wed Oct 10 20:19:24 +0000 2018" }),
+    { entryId: "cursor-9", content: {} },
+    { entryId: "conversationthread-1", content: { __typename: "TimelineTimelineModule", items: [
+      { entryId: "conversationthread-x-tweet-old", item: nestedOld },
+      { entryId: "conversationthread-x-tweet-new", item: nestedNew },
+    ] } },
+    makeEntry("tweet-new", { createdAt: "Fri Oct 12 20:19:24 +0000 2018" }),
+  ] }] } } };
+  const r = api.filterGraphQLPayload(d, { chronologicalFollowing: true }, { url: "https://x.com/i/api/graphql/x/HomeLatestTimeline" });
+  const ids = idsOf(r.filtered);
+  assert.ok(ids.indexOf("cursor-9") < ids.indexOf("tweet-new"), "bare cursor pinned before tweets: " + ids);
+  assert.ok(ids.indexOf("tweet-new") < ids.indexOf("tweet-old"), "top-level sorted newest-first");
+  assert.ok(ids.indexOf("conversationthread-x-tweet-old") < ids.indexOf("conversationthread-x-tweet-new"), "nested items NOT reordered");
+});
+test("TweetDetail data.tweetResult.result video harvested", () => {
+  api.resetSessionState();
+  const d = { data: { tweetResult: { result: { rest_id: "td1", legacy: { full_text: "detail", extended_entities: { media: [{ type: "video", video_info: { variants: [{ ...V.p720 }, { ...V.p1080 }] } }] } } } } } };
+  api.filterGraphQLPayload(d);
+  assert.equal(api.videoMediaMap.get("td1").url, V.p1080.url);
+});
+test("multi-media [video, gif]: gif does not overwrite video", () => {
+  api.resetSessionState();
+  const entry = videoEntry("tweet-mix", { restId: "mix1", variants: [V.p720] });
+  entry.content.itemContent.tweet_results.result.legacy.extended_entities.media.push({ type: "animated_gif", video_info: { variants: [{ ...V.p1080 }] } });
+  api.filterGraphQLPayload(wrap([entry]));
+  const info = api.videoMediaMap.get("mix1");
+  assert.equal(info.url, V.p720.url); assert.equal(info.isGif, false);
+});
+test("SSRF: non-video.twimg.com variant never enters videoMediaMap", () => {
+  api.resetSessionState();
+  const evil = { content_type: "video/mp4", url: "https://evil.example/x/vid/1920x1080/evil.mp4", bitrate: 99999999 };
+  api.filterGraphQLPayload(wrap([videoEntry("tweet-evil", { restId: "evil1", variants: [evil] })]));
+  assert.equal(api.videoMediaMap.has("evil1"), false);
+});
+test("blocked slop event carries specific reason + rich metadata", () => {
+  api.resetSessionState();
+  const d = wrap([makeEntry("tweet-g", { restId: "g1", text: "6 months FREE, never pay for AI again, check if you qualify", handle: "dealbot", verified: true, reply: true })]);
+  const r = api.filterGraphQLPayload(d, { slopAction: "hide" });
+  const ev = r.events.find((e) => e.tweetId === "g1");
+  assert.equal(ev.reason, "giveaway-hype"); assert.equal(ev.isBlue, true); assert.equal(ev.isReply, true); assert.equal(ev.isRepost, false); assert.equal(typeof ev.hasMedia, "boolean");
+});
+test("caret parent replacement: download button re-created in new parent", () => {
+  const made = [];
+  function makeParent() { return { style: {}, children: [], appendChild(el) { el.parentNode = this; this.children.push(el); }, querySelector(sel) { return sel.includes("data-xgate-dl-btn") ? (this.children.find((c) => c.getAttribute && c.getAttribute("data-xgate-dl-btn")) || null) : null; } }; }
+  const parent1 = makeParent(), parent2 = makeParent();
+  const caret = { parentNode: parent1 };
+  const link = { href: "https://x.com/alice/status/111", getAttribute: (k) => k === "href" ? "/alice/status/111" : null };
+  const art = { querySelector: (sel) => { if (sel === "time") return { parentNode: link }; if (sel.includes("User-Name")) return { querySelector: () => null }; if (sel.includes('data-testid="caret"')) return caret; if (sel.includes("data-xgate-dl-btn")) return made[0] || null; return null; }, querySelectorAll: () => [link] };
+  const docStub = { querySelectorAll: (sel) => sel.includes("article") ? [art] : [], createElement: () => { const b = { style: {}, setAttribute(k, v) { this[k] = v; }, getAttribute(k) { return this[k]; }, addEventListener() {}, parentNode: null }; made.push(b); return b; }, addEventListener() {} };
+  const sb = loadInSandbox({ document: docStub });
+  sb.__XGATE_TEST_EXPORT__.videoMediaMap.set("111", { url: "https://video.twimg.com/x/vid/1280x720/v720.mp4", label: "720p", isGif: false });
+  sb.__XGATE_TEST_EXPORT__.applyVideoDownloadButtons();
+  assert.equal(parent1.children.length, 1);
+  caret.parentNode = parent2;
+  sb.__XGATE_TEST_EXPORT__.applyVideoDownloadButtons();
+  assert.equal(parent2.children.length, 1, "new parent gets its own button");
+  assert.equal(parent1.children.length, 1);
+});

@@ -8,8 +8,8 @@ settings:
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
     PRODUCT_BUNDLE_IDENTIFIER: app.xgate.client
-    MARKETING_VERSION: "2.6.1"
-    CURRENT_PROJECT_VERSION: "28"
+    MARKETING_VERSION: "2.7.0"
+    CURRENT_PROJECT_VERSION: "29"
 targets:
   XGate:
     type: application
@@ -24,8 +24,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: "X Gate"
-        CFBundleShortVersionString: "2.6.1"
-        CFBundleVersion: "28"
+        CFBundleShortVersionString: "2.7.0"
+        CFBundleVersion: "29"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -34,3 +34,35 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           NSAllowsArbitraryLoads: true
+  XGateTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests/Unit]
+    dependencies:
+      - target: XGate
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.xgate.client.tests
+        GENERATE_INFOPLIST_FILE: YES
+  XGateUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/UI]
+    dependencies:
+      - target: XGate
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.xgate.client.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: XGate
+schemes:
+  XGate:
+    build:
+      targets:
+        XGate: all
+    test:
+      targets:
+        - XGateTests
+        - XGateUITests
+    run:
+      config: Debug

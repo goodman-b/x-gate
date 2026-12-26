@@ -119,6 +119,7 @@ private struct IconToggle: View {
             Spacer(minLength: 8)
             Toggle("", isOn: $isOn).labelsHidden().tint(.green)
         }
+        .accessibilityLabel(title).accessibilityHint(subtitle)
     }
 }
 
@@ -157,6 +158,11 @@ struct ControlPlaneView: View {
     var reload: () -> Void
     var onOpenURL: (URL) -> Void
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var isInputFocused: Bool
+    @State private var isTestingSync = false
+    @State private var actionedEventIDs: [String: String] = [:]
+    @State private var addHandleNotes: [String: String] = [:]
+    @State private var duplicateAddNote = ""
 
     var body: some View {
         NavigationStack {
@@ -170,6 +176,10 @@ struct ControlPlaneView: View {
             .navigationTitle(selectedTab.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { isInputFocused = false }
+                }
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Home") {
@@ -324,21 +334,27 @@ struct ControlPlaneView: View {
                             Toggle("Include Post Snippets", isOn: $settings.telemetryIncludeSnippets)
                             TextField("Endpoint URL (ClickHouse :8123 or Webhook)", text: $settings.telemetryEndpointURL)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                                .focused($isInputFocused)
                                 .textFieldStyle(.roundedBorder)
                             TextField("Username (optional)", text: $settings.telemetryUser)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .focused($isInputFocused)
                                 .textFieldStyle(.roundedBorder)
-                            SecureField("", text: $settings.telemetrySecret, prompt: Text("Password / Token (Keychain)").foregroundColor(.white.opacity(0.45)))
-                                .textFieldStyle(.roundedBorder)
+                            SecureField("", text: $settings.telemetrySecret, prompt: Text("Password / Token (Keychain)").foregroundColor(.white.opacity(0.65)))
+                                .textFieldStyle(.roundedBorder).focused($isInputFocused)
                             Toggle("Auto-Sync Every 15 Events", isOn: $settings.telemetryAutoSync)
                             HStack(spacing: 10) {
                                 Button("Test") {
+                                    guard !isTestingSync && !telemetry.isSyncing else { return }
+                                    isTestingSync = true
                                     Task {
                                         let status = await telemetry.testEndpoint(settings: settings)
                                         telemetry.lastSyncStatus = status
+                                        isTestingSync = false
                                     }
                                 }
                                 .buttonStyle(.bordered)
+                                .disabled(isTestingSync || telemetry.isSyncing)
                                 Button {
                                     Task { _ = await telemetry.syncNow(settings: settings) }
                                 } label: {
@@ -348,7 +364,7 @@ struct ControlPlaneView: View {
                                     }
                                     .font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 34)
                                 }
-                                .buttonStyle(.borderedProminent).disabled(telemetry.isSyncing)
+                                .buttonStyle(.borderedProminent).disabled(isTestingSync || telemetry.isSyncing)
                                 Button("Clear", role: .destructive) { telemetry.clearLocalLog() }
                                     .buttonStyle(.bordered)
                             }
@@ -373,6 +389,7 @@ struct ControlPlaneView: View {
             .padding(16)
             .padding(.bottom, 76)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
         .sheet(item: $shareSheetItem) { item in ActivityShareSheet(url: item.url, onComplete: { shareSheetItem = nil }) }
     }
@@ -470,11 +487,18 @@ struct ControlPlaneView: View {
                     .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
             }
             if !handle.isEmpty {
+                if let status = actionedEventIDs[event.id.uuidString] {
+                    Text(status).font(.caption.bold()).foregroundStyle(status.hasPrefix("Allowed") ? .green : .red)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background((status.hasPrefix("Allowed") ? Color.green : Color.red).opacity(0.15), in: Capsule())
+                        .overlay(Capsule().stroke((status.hasPrefix("Allowed") ? Color.green : Color.red).opacity(0.3), lineWidth: 0.5))
+                } else {
                 HStack(spacing: 10) {
                     Button {
                         logUserFeedback(action: "allowed_fp", tweetID: event.tweetId, handle: event.handle,
                                         snippet: event.snippet, reason: "manual_allow", surface: event.surface)
                         settings.allowAuthor(event.handle)
+                        actionedEventIDs[event.id.uuidString] = "Allowed ✓"
                     } label: {
                         Text("Allow").font(.caption.bold()).foregroundStyle(.green)
                             .frame(minWidth: 72, minHeight: 30)
@@ -487,6 +511,7 @@ struct ControlPlaneView: View {
                         logUserFeedback(action: "manual_mute", tweetID: event.tweetId, handle: event.handle,
                                         snippet: event.snippet, reason: "manual_mute", surface: event.surface)
                         settings.muteAuthor(event.handle)
+                        actionedEventIDs[event.id.uuidString] = "Muted ✓"
                     } label: {
                         Text("Mute").font(.caption.bold()).foregroundStyle(.red)
                             .frame(minWidth: 72, minHeight: 30)
@@ -496,6 +521,7 @@ struct ControlPlaneView: View {
                     }
                     .buttonStyle(.plain)
                     Spacer()
+                }
                 }
             }
         }
@@ -628,6 +654,7 @@ struct ControlPlaneView: View {
                     }
                     TextField("Pattern", text: $newPattern)
                         .textFieldStyle(.roundedBorder)
+                        .focused($isInputFocused)
                     Picker("Kind", selection: $newKind) { ForEach(MuteRuleKind.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) } }
                     Picker("Scope", selection: $newScope) { ForEach(MuteRuleScope.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) } }
                     Picker("Expiry", selection: $newExpiry) { ForEach(RuleExpiry.allCases) { Text($0.label).tag($0) } }
@@ -671,6 +698,7 @@ struct ControlPlaneView: View {
             .padding(16)
             .padding(.bottom, 76)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
         .overlay(alignment: .bottom) {
             if let toast {
@@ -688,7 +716,6 @@ struct ControlPlaneView: View {
 
     @State private var showAddList = false
     @State private var listsSegment = "Follow Lists"
-    @State private var discoverTopic = ""
     @State private var newListName = ""
     @State private var newListHandle = ""
     @State private var listAddHandles: [String: String] = [:]
@@ -710,6 +737,7 @@ struct ControlPlaneView: View {
             .padding(16)
             .padding(.bottom, 76)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
         .sheet(isPresented: $showAddList) { AddCustomListSheet(listsManager: listsManager) }
     }
@@ -717,28 +745,32 @@ struct ControlPlaneView: View {
     private var followListsView: some View {
         VStack(spacing: 14) {
             CardSection(title: "Discover Accounts by Topic", icon: "magnifyingglass") {
-                TextField("Topic (e.g. local LLMs, SwiftUI, robotics)", text: $discoverTopic)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                TextField("Topic (e.g. local LLMs, SwiftUI, robotics)", text: $topicLists.discoverTopic)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
                 HStack(spacing: 10) {
                     Button {
-                        if let url = topicLists.searchURLForTopic(discoverTopic) { onOpenURL(url); dismiss() }
+                        if let url = topicLists.searchURLForTopic(topicLists.discoverTopic) { onOpenURL(url); dismiss() }
                     } label: {
                         Label("Scan X", systemImage: "magnifyingglass")
                             .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, minHeight: 38)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(topicLists.searchURLForTopic(discoverTopic) == nil)
+                    .disabled(topicLists.searchURLForTopic(topicLists.discoverTopic) == nil)
                     Button {
                         let muted = settings.mutedHandlesText.components(separatedBy: CharacterSet(charactersIn: ",\n"))
                             + settings.mutedRules.filter { $0.kind == .author }.map(\.pattern)
-                        topicLists.discoverAccounts(for: discoverTopic, from: settings.feedBuffer,
+                        topicLists.discoverAccounts(for: topicLists.discoverTopic, from: settings.feedBuffer,
                                                     blockedEvents: settings.recentEvents, mutedHandles: muted)
                     } label: {
                         Label("Discover", systemImage: "person.2.wave.2")
                             .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, minHeight: 38)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(discoverTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(topicLists.discoverTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if topicLists.suggestions.isEmpty {
+                    Text("Tap Scan X to collect posts on your topic, then tap Discover")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if !topicLists.suggestions.isEmpty && topicLists.suggestions.allSatisfy({ $0.matchedTerms.isEmpty }) && !topicLists.lastDiscoveryTopic.isEmpty {
                     Text("No exact keyword matches in collected posts — showing top clean high-signal authors. Tap Scan X Search first to collect posts on this topic.")
@@ -751,15 +783,19 @@ struct ControlPlaneView: View {
                     }
                 }
             }
+            if !duplicateAddNote.isEmpty {
+                Text(duplicateAddNote).font(.caption.bold()).foregroundStyle(xgateAmber)
+            }
             CardSection(title: "My Follow Lists", icon: "person.2") {
                 TextField("New list name", text: $newListName).textFieldStyle(.roundedBorder)
+                        .focused($isInputFocused)
                 HStack(spacing: 8) {
                     TextField("@handle (optional)", text: $newListHandle)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
                     Button("+ New List") {
                         let name = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !name.isEmpty else { return }
-                        _ = topicLists.createList(name: name, topic: discoverTopic,
+                        _ = topicLists.createList(name: name, topic: topicLists.discoverTopic,
                                                   handles: newListHandle.isEmpty ? [] : [newListHandle])
                         newListName = ""; newListHandle = ""
                     }
@@ -803,7 +839,9 @@ struct ControlPlaneView: View {
                         }
                     } else {
                         ForEach(topicLists.lists) { list in
-                            Button(list.name) { topicLists.addHandle(suggestion.handle, to: list.id) }
+                            Button(list.name) {
+                                if !topicLists.addHandle(suggestion.handle, to: list.id) { duplicateAddNote = "Already in list" } else { duplicateAddNote = "" }
+                            }
                         }
                         Divider()
                         Button("+ New list for \(topicLists.lastDiscoveryTopic.isEmpty ? "topic" : topicLists.lastDiscoveryTopic)") {
@@ -852,9 +890,16 @@ struct ControlPlaneView: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
                 Button("Add") {
                     if let value = listAddHandles[list.id], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        topicLists.addHandle(value, to: list.id); listAddHandles[list.id] = ""
+                        if topicLists.addHandle(value, to: list.id) {
+                            addHandleNotes[list.id] = nil; listAddHandles[list.id] = ""
+                        } else {
+                            addHandleNotes[list.id] = "Already in list"
+                        }
                     }
                 }.buttonStyle(.bordered)
+                if let note = addHandleNotes[list.id] {
+                    Text(note).font(.caption.bold()).foregroundStyle(xgateAmber)
+                }
             }
             Button {
                 if let url = topicLists.liveFeedURL(for: list) { onOpenURL(url); dismiss() }
@@ -1080,6 +1125,7 @@ struct ControlPlaneView: View {
                 CardSection(title: "Custom Judge", icon: "server.rack") {
                     TextField("http://host:8611/v1/systemone (optional)", text: $settings.fleetJudgeURL)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        .focused($isInputFocused)
                     HStack {
                         Button(testingFleet ? "Testing…" : "Test Judge") {
                             testingFleet = true
@@ -1110,9 +1156,11 @@ struct ControlPlaneView: View {
                     .animation(.snappy(duration: 0.2), value: settings.byoProvider)
                     TextField("https://api.openai.com/v1", text: $settings.byoBaseURL)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        .focused($isInputFocused)
                     TextField("gpt-4.1-mini", text: $settings.byoModel)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
-                    SecureField("Optional — leave blank for on-device AI", text: $settings.byoAPIKey).textFieldStyle(.roundedBorder)
+                        .focused($isInputFocused)
+                    SecureField("Optional — leave blank for on-device AI", text: $settings.byoAPIKey).textFieldStyle(.roundedBorder).focused($isInputFocused)
                     HStack {
                         Button(testingBYO ? "Testing…" : "Test BYO") {
                             testingBYO = true
@@ -1144,6 +1192,7 @@ struct ControlPlaneView: View {
             .padding(16)
             .padding(.bottom, 76)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
     }
 
@@ -1202,6 +1251,7 @@ struct ControlPlaneView: View {
             .padding(16)
             .padding(.bottom, 76)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
     }
 }
@@ -1345,6 +1395,8 @@ struct PostActionSheet: View {
                         Button {
                             logUserFeedback(action: "manual_mute", reason: "manual_mute")
                             settings.muteAuthor(post.handle, expiresInHours: muteDuration.hours)
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                            dismiss()
                         } label: {
                             Text("Mute").font(.subheadline.bold())
                                 .frame(maxWidth: .infinity, minHeight: 40)
@@ -1392,6 +1444,8 @@ struct PostActionSheet: View {
                         Button {
                             logUserFeedback(action: "allowed_fp", reason: "manual_allow")
                             settings.allowAuthor(post.handle)
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                            dismiss()
                         } label: {
                             Label("Always Allow @\(displayHandle)", systemImage: "checkmark.seal")
                                 .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
@@ -1405,7 +1459,8 @@ struct PostActionSheet: View {
                 .padding(16)
                 .padding(.bottom, 76)
             }
-            .background(Color.black)
+            .scrollDismissesKeyboard(.interactively)
+        .background(Color.black)
             .navigationTitle("Post Actions")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
@@ -1495,7 +1550,8 @@ struct AddCustomListSheet: View {
                 .padding(16)
                 .padding(.bottom, 76)
             }
-            .background(Color.black)
+            .scrollDismissesKeyboard(.interactively)
+        .background(Color.black)
             .navigationTitle("New List")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }

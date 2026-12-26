@@ -8,6 +8,9 @@ on:
 jobs:
   build:
     runs-on: macos-latest
+    concurrency:
+      group: build-ipa-${{ github.ref }}
+      cancel-in-progress: true
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -34,4 +37,4 @@ jobs:
         with:
           name: XGate-unsigned
           path: XGate-unsigned.ipa
-          retention-days: 1
+          retention-days: 7

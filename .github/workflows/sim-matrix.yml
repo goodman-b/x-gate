@@ -1,0 +1,106 @@
+name: Simulator Matrix
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: sim-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator-matrix:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1-telemetry-iphone16pro
+            test_target: XGateTests/TelemetryAndSettingsTests
+            preferred_device: "iPhone 16 Pro"
+          - shard: 2-ai-curator-promax
+            test_target: XGateTests/AIBrainAndCuratorTests
+            preferred_device: "iPhone 16 Pro Max"
+          - shard: 3-lists-filters-iphone16
+            test_target: XGateTests/TopicListsAndFilterListsTests
+            preferred_device: "iPhone 16"
+          - shard: 4-video-sec-compact
+            test_target: XGateTests/VideoDownloaderSecurityTests
+            preferred_device: "iPhone 16e"
+          - shard: 5-xcuitest-5tabs
+            test_target: XGateUITests
+            preferred_device: "iPhone 16 Pro"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Xcode version
+        run: xcodebuild -version
+      - name: Install XcodeGen if missing
+        run: command -v xcodegen || brew install xcodegen
+      - name: Resolve simulator UDID
+        env:
+          PREFERRED_DEVICE: ${{ matrix.preferred_device }}
+        run: |
+          UDID=$(xcrun simctl list devices available -j | PREFERRED_DEVICE="$PREFERRED_DEVICE" python3 -c '
+          import json, os, sys
+          preferred = os.environ.get("PREFERRED_DEVICE", "")
+          data = json.load(sys.stdin)
+          devices = []
+          for runtime, entries in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for entry in entries:
+                  if entry.get("isAvailable") and entry.get("state") == "Shutdown":
+                      devices.append(entry)
+          exact = [d for d in devices if d.get("name") == preferred]
+          if exact:
+              print(exact[0]["udid"]); sys.exit(0)
+          # Fall back to the first iPhone simulator (Apple may rename models
+          # between Xcode releases), then to any available device.
+          for d in devices:
+              if d.get("name", "").startswith("iPhone"):
+                  print(d["udid"]); sys.exit(0)
+          if devices:
+              print(devices[0]["udid"]); sys.exit(0)
+          sys.exit(1)
+          ')
+          test -n "$UDID"
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          echo "Selected simulator: $UDID (preferred: $PREFERRED_DEVICE)"
+          xcrun simctl list devices | grep "$UDID" || true
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Run shard tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project XGate.xcodeproj \
+            -scheme XGate \
+            -destination "id=$UDID" \
+            -only-testing:"${{ matrix.test_target }}" \
+            -resultBundlePath TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "xcodebuild-${{ matrix.shard }}.log"
+      - name: Extract xcresult attachments and summary
+        if: always()
+        run: |
+          mkdir -p Screenshots
+          if [ -d TestResults.xcresult ]; then
+            xcrun xcresulttool export attachments --path TestResults.xcresult --output-path Screenshots 2>/dev/null || true
+            xcrun xcresulttool get --path TestResults.xcresult --format json > summary.json 2>/dev/null || true
+          fi
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+          sleep 3
+          xcrun simctl io "$UDID" screenshot simulator-screenshot.png 2>/dev/null || true
+      - name: Upload shard artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-${{ matrix.shard }}
+          path: |
+            TestResults.xcresult
+            Screenshots
+            summary.json
+            simulator-screenshot.png
+            xcodebuild-${{ matrix.shard }}.log
+          retention-days: 7

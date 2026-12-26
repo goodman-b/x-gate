@@ -98,6 +98,7 @@ private enum CuratorBYOClient {
         } else {
             payload = [
                 "model": model,
+                "max_tokens": 1_024,
                 "messages": [
                     ["role": "system", "content": instruction],
                     ["role": "user", "content": promptPayload]
@@ -149,6 +150,7 @@ final class FeedCurator: ObservableObject {
     @Published var activeEngineLabel: String = ""
 
     func curate(tweets: [OrganicTweet], settings: FilterSettings) async {
+        let mutedHandles = xgateCuratorMutedHandles(settings.mutedHandlesText)
         let clean = tweets.filter { tweet in
             if tweet.hasCommunityNote { return false }
             if settings.hideReposts, tweet.isRepost { return false }
@@ -159,7 +161,7 @@ final class FeedCurator: ObservableObject {
                 let identity = tweet.displayName + " " + tweet.bio
                 if identity.localizedCaseInsensitiveContains("parody") { return false }
             }
-            return !xgateCuratorMutedHandles(settings.mutedHandlesText).contains(xgateCuratorHandle(tweet.handle))
+            return !mutedHandles.contains(xgateCuratorHandle(tweet.handle))
         }
         let newest = Array(clean.suffix(40).reversed())
         guard !newest.isEmpty else {
@@ -173,10 +175,10 @@ final class FeedCurator: ObservableObject {
 
         var curated: [CuratedSection] = []
         var backend = "Local"
-        let isAnthropic = settings.byoProvider == .anthropic
-            || settings.byoBaseURL.lowercased().contains("anthropic.com")
+        let isAnthropic = xgateCuratorIsAnthropic(settings.byoBaseURL, provider: settings.byoProvider)
         let byoPath = isAnthropic ? "/messages" : "/chat/completions"
         let hasBYO = !settings.byoBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !settings.byoModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && xgateCuratorEndpoint(baseURL: settings.byoBaseURL, path: byoPath) != nil
         func tryBYO() async -> [CuratedSection] {
             guard hasBYO else { return [] }
@@ -204,7 +206,11 @@ final class FeedCurator: ObservableObject {
         case .byoOpenAI:
             let byoResults = await tryBYO()
             if !byoResults.isEmpty { curated = byoResults; backend = "BYO Model" }
-            else { let appleResults = await tryApple(); if !appleResults.isEmpty { curated = appleResults; backend = "Apple AI" } }
+            else {
+                curated = localCuration(newest, topics: topics)
+                backend = "Local"
+                statusMessage = "BYO curation failed; using local curation."
+            }
         case .fleetJudge, .off:
             curated = localCuration(newest, topics: topics)
             backend = "Local"
@@ -216,9 +222,11 @@ final class FeedCurator: ObservableObject {
         activeEngineLabel = backend
         sections = curated
         lastCuratedAt = Date()
-        statusMessage = backend == "Local"
-            ? "Curated locally · \(curated.count) section\(curated.count == 1 ? "" : "s")"
-            : "Curated \(curated.count) section\(curated.count == 1 ? "" : "s") · \(backend)"
+        if !(settings.aiEngine == .byoOpenAI && backend == "Local") {
+            statusMessage = backend == "Local"
+                ? "Curated locally · \(curated.count) section\(curated.count == 1 ? "" : "s")"
+                : "Curated \(curated.count) section\(curated.count == 1 ? "" : "s") · \(backend)"
+        }
     }
 
     private var appleIntelligenceAvailable: Bool {
@@ -359,7 +367,13 @@ private func xgateNormalizedCuratorSections(_ drafts: [CuratorDraftSection], top
             $0.caseInsensitiveCompare(draft.topic.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
         }), !usedTopics.contains(topic) else { continue }
         var picks: [CuratedPick] = []
-        for draftPick in draft.picks.prefix(3) {
+        let validPicks = draft.picks.filter { draftPick in
+            guard let tweet = tweetsByID[draftPick.id], !usedTweetIDs.contains(tweet.id) else { return false }
+            return !picks.contains(where: { $0.id == tweet.id })
+        }
+        var seenPickIDs: Set<String> = []
+        let uniquePicks = validPicks.filter { seenPickIDs.insert($0.id).inserted }
+        for draftPick in uniquePicks.prefix(3) {
             guard let tweet = tweetsByID[draftPick.id], !usedTweetIDs.contains(tweet.id) else { continue }
             usedTweetIDs.insert(tweet.id)
             let why = draftPick.why.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -420,6 +434,12 @@ private func xgateCuratorHandle(_ handle: String) -> String {
         .lowercased()
 }
 
+private func xgateCuratorIsAnthropic(_ baseURL: String, provider: BYOProviderPreset?) -> Bool {
+    if provider == .anthropic { return true }
+    guard let host = URLComponents(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() else { return false }
+    return host == "api.anthropic.com"
+}
+
 private func xgateCuratorEndpoint(baseURL: String, path: String) -> URL? {
     var base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
     while base.hasSuffix("/") { base.removeLast() }
@@ -428,6 +448,10 @@ private func xgateCuratorEndpoint(baseURL: String, path: String) -> URL? {
         if base.hasSuffix("/messages") { mutablePath = "" }
         else if base.hasSuffix("/v1") { mutablePath = "/messages" }
         else { base += "/v1"; mutablePath = "/messages" }
+    } else if mutablePath == "/chat/completions" {
+        if base.hasSuffix("/chat/completions") { mutablePath = "" }
+        else if base.hasSuffix("/openai") || base.hasSuffix("/v1") { mutablePath = "/chat/completions" }
+        else { base += "/v1"; mutablePath = "/chat/completions" }
     }
     guard let components = URLComponents(string: base + mutablePath),
           let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",

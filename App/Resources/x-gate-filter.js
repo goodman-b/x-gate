@@ -332,7 +332,7 @@
   }
   function isGraphQLOrTimeline(u) {
     u = String(u == null ? "" : u);
-    return u.indexOf("/graphql/") >= 0 || u.indexOf("/i/api/2/timeline/") >= 0 || u.indexOf("/i/api/2/search/") >= 0 || u.indexOf("/i/api/1.1/search/") >= 0;
+    return u.indexOf("/graphql/") >= 0 || u.indexOf("/i/api/2/timeline/") >= 0 || u.indexOf("/i/api/1.1/timeline/") >= 0 || u.indexOf("/i/api/2/search/") >= 0 || u.indexOf("/i/api/1.1/search/") >= 0;
   }
   function currentPathname() { try { if (typeof location !== "undefined" && location && location.pathname) return location.pathname; if (typeof window !== "undefined" && window.location) return window.location.pathname || ""; } catch (_) {} return ""; }
   function surfaceForUrl(u) { return detectSurface(u, currentPathname()); }
@@ -343,8 +343,12 @@
   var organicMetadataMap = new Map();
   var hiddenIdSet = new Set();
   var videoMediaMap = new Map();
+  function capMap(m) { while (m.size > 2000) { var k = m.keys().next().value; if (k === undefined) break; m.delete(k); } }
+  function capSet(s) { while (s.size > 2000) { var v = s.values().next().value; if (v === undefined) break; s.delete(v); } }
   function parseVideoResolution(url) {
-    var m = /(\d{2,4})x(\d{2,4})/.exec(String(url == null ? "" : url));
+    var u = String(url == null ? "" : url);
+    var m = /\/vid\/(\d{2,4})x(\d{2,4})\//.exec(u);
+    if (!m) { var all = u.match(/(\d{2,4})x(\d{2,4})/g); if (all && all.length) { var last = /(\d{2,4})x(\d{2,4})/.exec(all[all.length - 1]); if (last) m = last; } }
     if (!m) return { width: 0, height: 0, shortSide: 0, label: "HD" };
     var w = parseInt(m[1], 10), h = parseInt(m[2], 10);
     var shortSide = Math.min(w, h);
@@ -359,7 +363,7 @@
       return parseVideoResolution(b.url).shortSide - parseVideoResolution(a.url).shortSide;
     });
     var best = mp4s[0];
-    var pref = String(preference || "highest");
+    var pref = String(preference || "highest").toLowerCase();
     var selected = null;
     if (pref === "auto") selected = null;
     else if (pref === "highest") selected = mp4s[0];
@@ -382,6 +386,10 @@
       if (!isObj(m) || !isObj(m.video_info) || !Array.isArray(m.video_info.variants)) return;
       var r = selectVideoVariant(m.video_info.variants, c.videoQuality);
       if (r.best) {
+        var bestUrl = String(r.best.url || ""); var hostOk = false; try { var parsed = new URL(bestUrl); hostOk = parsed.protocol === "https:" && parsed.host === "video.twimg.com"; } catch (_) { hostOk = /^https:\/\/video\.twimg\.com\//.test(bestUrl); }
+        if (!hostOk) return;
+        var existing = videoMediaMap.get(String(tweetId));
+        if (existing && existing.isGif === false && m.type === "animated_gif") return;
         videoMediaMap.set(String(tweetId), { url: r.best.url, bitrate: r.best.bitrate || 0, label: parseVideoResolution(r.best.url).label, isGif: m.type === "animated_gif" });
         if (videoMediaMap.size > 500) { var firstKey = videoMediaMap.keys().next().value; if (firstKey !== undefined) videoMediaMap.delete(firstKey); }
       }
@@ -393,8 +401,10 @@
     if (isObj(wrapper.result)) return wrapper.result;
     return wrapper;
   }
+  var harvestedVideoObjs = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   function processTweetVideoMedia(tweetObj, tweetId, cfg, depth) {
     if (!isObj(tweetObj) || !tweetId || (depth || 0) > 3) return;
+    if (harvestedVideoObjs) { if (harvestedVideoObjs.has(tweetObj)) return; harvestedVideoObjs.add(tweetObj); }
     var c = cfg || getConfig();
     var id = String(tweetId);
     var sources = [tweetObj, isObj(tweetObj.legacy) ? tweetObj.legacy : null];
@@ -426,6 +436,7 @@
     if (!els) return null;
     for (var i = 0; i < els.length; i++) {
       var el = els[i]; if (!el) continue;
+      if (el.closest) { var anc = el.closest("[data-testid=\"tweet\"]") || el.closest("article"); if (anc && anc !== art) continue; }
       var src = el.currentSrc || "";
       if (!src && el.getAttribute) { try { src = el.getAttribute("src") || ""; } catch (_) {} }
       if (!src && typeof el.src === "string") src = el.src;
@@ -502,8 +513,9 @@
         var k = cursorKind(el);
         if (k === "top") { top.push(el); return; }
         if (k === "bottom") { bottom.push(el); return; }
+        if (isCursorEntry(el)) { top.push(el); return; }
         if (entryIdOf(el).toLowerCase().indexOf("tweet-") === 0) { tweets.push(el); return; }
-      }
+      } else if (isCursorEntry(el)) { top.push(el); return; }
       others.push(el);
     });
     tweets.sort(function (a, b) {
@@ -521,11 +533,12 @@
     else if (isObj(cfgOverride) && cfgOverride.url) url = String(cfgOverride.url);
     if (cfg.enabled === false) return { filtered: data, data: data, removedCount: 0, events: [], organicBatch: [] };
     var surface = detectSurface(url, currentPathname());
+    var removedIds = new Set();
     var legacyById = buildLegacyIndex(data);
     var events = [], batch = [];
     var hiddenIds = new Set(asList(cfg.hiddenTweetIds));
     hiddenIdSet.forEach(function (id) { hiddenIds.add(id); });
-    function prune(node, ctx) {
+    function prune(node, ctx, isEntries) {
       if (Array.isArray(node)) {
         var out = [];
         for (var i = 0; i < node.length; i++) {
@@ -534,31 +547,33 @@
             var t = extractTweet(el);
             if (!t) { var suffix = entryIdOf(el).replace(/^.*-/, ""); if (suffix && legacyById.has(suffix)) t = legacyById.get(suffix); }
             if (t && t.id && t.result) processTweetVideoMedia(t.result, t.id, cfg);
-            if (t && t.id && hiddenIds.has(t.id)) {
-              events.push({ reason: "hidden-post", category: "slop", entryId: entryIdOf(el), handle: t.handle, snippet: t.text.slice(0, 80), tweetId: t.id, score: undefined, surface: surface });
+            if (t && t.id && (hiddenIds.has(t.id) || removedIds.has(t.id))) {
+              events.push({ reason: "hidden-post", category: "slop", entryId: entryIdOf(el), handle: t.handle, snippet: t.text.slice(0, 80), tweetId: t.id, score: undefined, surface: surface, isBlue: !!t.isBlue, isReply: !!t.isReply, isRepost: !!t.isRetweet, hasMedia: !!t.hasMedia });
               continue;
             }
             var reason = classify(el, cfg, ctx, t);
-            if (reason) { events.push({ reason: reason, category: reason, entryId: entryIdOf(el), handle: t ? t.handle : "", snippet: (t ? t.text : "").slice(0, 80), tweetId: t ? t.id : "", score: undefined, surface: surface }); continue; }
+            if (reason) { events.push({ reason: reason, category: reason, entryId: entryIdOf(el), handle: t ? t.handle : "", snippet: (t ? t.text : "").slice(0, 80), tweetId: t ? t.id : "", score: undefined, surface: surface, isBlue: !!(t && t.isBlue), isReply: !!(t && t.isReply), isRepost: !!(t && t.isRetweet), hasMedia: !!(t && t.hasMedia) }); continue; }
             if (t && t.id) {
               var m = organicMeta(t, surface);
-              organicMetadataMap.set(t.id, m);
+              organicMetadataMap.set(t.id, m); capMap(organicMetadataMap);
               var dec = slopDecision(t, cfg);
               if (dec) {
+                var metaF = { isBlue: !!t.isBlue, isReply: !!t.isReply, isRepost: !!t.isRetweet, hasMedia: !!t.hasMedia };
                 if (cfg.slopAction === "hide") {
-                  events.push({ reason: "slop", category: "slop", entryId: entryIdOf(el), handle: t.handle, snippet: t.text.slice(0, 80), tweetId: t.id, score: dec.score / 100, reasons: dec.reasons, surface: surface });
+                  events.push(Object.assign({ reason: dec.reasons[0] || "slop", category: "slop", entryId: entryIdOf(el), handle: t.handle, snippet: t.text.slice(0, 80), tweetId: t.id, score: dec.score / 100, reasons: dec.reasons, surface: surface }, metaF));
                   continue;
                 }
-                verdictMap.set(t.id, { id: t.id, handle: t.handle, isSlop: true, score: dec.score / 100, reason: dec.reasons[0] || "slop", reasons: dec.reasons, source: "heuristic", action: "collapse" });
-                events.push({ reason: "slop", category: "slop", entryId: entryIdOf(el), handle: t.handle, snippet: t.text.slice(0, 80), tweetId: t.id, score: dec.score / 100, reasons: dec.reasons, surface: surface });
+                verdictMap.set(t.id, { id: t.id, handle: t.handle, isSlop: true, score: dec.score / 100, reason: dec.reasons[0] || "slop", reasons: dec.reasons, source: "heuristic", action: "collapse" }); capMap(verdictMap);
+                events.push(Object.assign({ reason: dec.reasons[0] || "slop", category: "slop", entryId: entryIdOf(el), handle: t.handle, snippet: t.text.slice(0, 80), tweetId: t.id, score: dec.score / 100, reasons: dec.reasons, surface: surface }, metaF));
               }
-              if (isOrganicWorthy(t) && !organicSeen.has(t.id)) { organicSeen.add(t.id); batch.push(m); }
+              if (isOrganicWorthy(t) && !organicSeen.has(t.id)) { organicSeen.add(t.id); capSet(organicSeen); batch.push(m); }
             }
             var childCtx = { inThread: ctx.inThread || entryIdOf(el).toLowerCase().indexOf("conversationthread-") === 0 };
             out.push(prune(el, childCtx));
-          } else out.push(prune(el, ctx));
+          } else if (isObj(el) && !entryIdOf(el) && ctx && ctx.inItems === true && (isPromotedEntry(el, cfg) || hasAdMarker(el, 0))) { events.push({ reason: "ad", category: "ad", entryId: "", handle: "", snippet: "", tweetId: "", score: undefined, surface: surface, isBlue: false, isReply: false, isRepost: false, hasMedia: false }); }
+          else out.push(prune(el, ctx));
         }
-        if (cfg.chronologicalFollowing && url.indexOf("HomeLatestTimeline") >= 0 && out.some(function (el) { return isObj(el) && entryIdOf(el); })) return sortHomeLatest(out);
+        if (isEntries && cfg.chronologicalFollowing && url.indexOf("HomeLatestTimeline") >= 0 && out.some(function (el) { return isObj(el) && entryIdOf(el); })) return sortHomeLatest(out);
         return out;
       }
       if (isObj(node)) {
@@ -571,29 +586,34 @@
             var lt = extractLegacyTweet(raw, usersMap);
             if (lt && lt.id) {
               if (lt.result) processTweetVideoMedia(lt.result, lt.id, cfg);
-              if (hiddenIds.has(lt.id)) { events.push({ reason: "hidden-post", category: "slop", entryId: "tweet-" + lt.id, handle: lt.handle, snippet: lt.text.slice(0, 80), tweetId: lt.id, score: undefined, surface: surface }); return; }
-              if (isMuted(lt.text, lt.handle, cfg) && !isVIP(lt.handle, cfg)) { events.push({ reason: "slop", category: "slop", entryId: "tweet-" + lt.id, handle: lt.handle, snippet: lt.text.slice(0, 80), tweetId: lt.id, score: undefined, surface: surface }); return; }
+              var lmF = { isBlue: !!lt.isBlue, isReply: !!lt.isReply, isRepost: !!lt.isRetweet, hasMedia: !!lt.hasMedia };
+              if (hiddenIds.has(lt.id)) { removedIds.add(lt.id); events.push(Object.assign({ reason: "hidden-post", category: "slop", entryId: "tweet-" + lt.id, handle: lt.handle, snippet: lt.text.slice(0, 80), tweetId: lt.id, score: undefined, surface: surface }, lmF)); return; }
+              if (isMuted(lt.text, lt.handle, cfg) && !isVIP(lt.handle, cfg)) { removedIds.add(lt.id); events.push(Object.assign({ reason: "slop", category: "slop", entryId: "tweet-" + lt.id, handle: lt.handle, snippet: lt.text.slice(0, 80), tweetId: lt.id, score: undefined, surface: surface }, lmF)); return; }
               var dec2 = slopDecision(lt, cfg);
               if (dec2) {
-                if (cfg.slopAction === "hide") { events.push({ reason: "slop", category: "slop", entryId: "tweet-" + lt.id, handle: lt.handle, snippet: lt.text.slice(0, 80), tweetId: lt.id, score: dec2.score / 100, reasons: dec2.reasons, surface: surface }); return; }
-                verdictMap.set(lt.id, { id: lt.id, handle: lt.handle, isSlop: true, score: dec2.score / 100, reason: dec2.reasons[0] || "slop", reasons: dec2.reasons, source: "heuristic", action: "collapse" });
-                events.push({ reason: "slop", category: "slop", entryId: "tweet-" + lt.id, handle: lt.handle, snippet: lt.text.slice(0, 80), tweetId: lt.id, score: dec2.score / 100, reasons: dec2.reasons, surface: surface });
+                if (cfg.slopAction === "hide") { removedIds.add(lt.id); events.push(Object.assign({ reason: dec2.reasons[0] || "slop", category: "slop", entryId: "tweet-" + lt.id, handle: lt.handle, snippet: lt.text.slice(0, 80), tweetId: lt.id, score: dec2.score / 100, reasons: dec2.reasons, surface: surface }, lmF)); return; }
+                verdictMap.set(lt.id, { id: lt.id, handle: lt.handle, isSlop: true, score: dec2.score / 100, reason: dec2.reasons[0] || "slop", reasons: dec2.reasons, source: "heuristic", action: "collapse" }); capMap(verdictMap);
+                events.push(Object.assign({ reason: dec2.reasons[0] || "slop", category: "slop", entryId: "tweet-" + lt.id, handle: lt.handle, snippet: lt.text.slice(0, 80), tweetId: lt.id, score: dec2.score / 100, reasons: dec2.reasons, surface: surface }, lmF));
               }
-              var lm = organicMeta(lt, surface); organicMetadataMap.set(lt.id, lm);
-              if (isOrganicWorthy(lt) && !organicSeen.has(lt.id)) { organicSeen.add(lt.id); batch.push(lm); }
+              var lm = organicMeta(lt, surface); organicMetadataMap.set(lt.id, lm); capMap(organicMetadataMap);
+              if (isOrganicWorthy(lt) && !organicSeen.has(lt.id)) { organicSeen.add(lt.id); capSet(organicSeen); batch.push(lm); }
             }
             kept[tid] = prune(raw, ctx);
           });
           var gres = {}; Object.keys(node).forEach(function (k) { gres[k] = k === "tweets" ? kept : prune(node[k], ctx); }); return gres;
         }
+        if (node.rest_id && isObj(node.legacy) && isObj(node.legacy.extended_entities)) { try { processTweetVideoMedia(node, tweetResultId(node), cfg); } catch (_) {} }
         var res = {};
         var childCtx2 = { inThread: ctx.inThread || (entryIdOf(node).toLowerCase().indexOf("conversationthread-") === 0) };
-        Object.keys(node).forEach(function (k) { res[k] = prune(node[k], childCtx2); });
+        // inItems is local to the direct items/moduleItems array only: never propagate it
+        // through other keys, so the non-entryId ad check never fires on instructions[]/entries[].
+        Object.keys(node).forEach(function (k) { res[k] = prune(node[k], { inThread: childCtx2.inThread, inItems: k === "items" || k === "moduleItems" }, k === "entries"); });
         return res;
       }
       return node;
     }
     var filtered = prune(data, { inThread: false });
+    if (removedIds.size) { (function dropRemoved(n) { if (Array.isArray(n)) { for (var i = n.length - 1; i >= 0; i--) { var idv = entryIdOf(n[i]); if (idv && removedIds.has(idv.replace(/^.*-/, ""))) n.splice(i, 1); else dropRemoved(n[i]); } } else if (isObj(n)) { Object.keys(n).forEach(function (k) { if (k === "tweets" && isObj(n[k])) { removedIds.forEach(function (rid) { delete n[k][rid]; }); } dropRemoved(n[k]); }); } })(filtered); }
     if (cfg.cleanLinks) cleanLinksIn(filtered, new Set());
     if (batch.length) postMessage({ type: "organicBatch", tweets: batch });
     return { filtered: filtered, data: filtered, removedCount: events.length, events: events, organicBatch: batch };
@@ -726,6 +746,8 @@
         var caret = art.querySelector('[data-testid="caret"]');
         var parent = caret && caret.parentNode;
         if (!caret || !parent || !parent.appendChild) return;
+        var existingDl = art.querySelector && art.querySelector('[data-xgate-dl-btn]');
+        if (existingDl && existingDl.parentNode === parent) return;
         if (parent.querySelector && parent.querySelector('[data-xgate-dl-btn]')) return;
         var button = document.createElement("button");
         button.type = "button";
@@ -756,11 +778,13 @@
       var cfg = getConfig();
       if (cfg.enabled === false || cfg.showInFeedQuickBlock === false || typeof document === "undefined" || !document.querySelectorAll) { removeQuickBlockButtons(); return; }
       document.querySelectorAll('article[data-testid="tweet"]').forEach(function (art) {
-        if (art.getAttribute("data-xgate-qb") === "1") return;
         var caret = art.querySelector('[data-testid="caret"]');
         var post = postContextFromArticle(art);
         var parent = caret && caret.parentNode;
         if (!caret || !post || !parent || !parent.appendChild) return;
+        var existingQb = art.querySelector && art.querySelector(".xgate-qb-btn");
+        if (existingQb && existingQb.parentNode === parent) { art.setAttribute("data-xgate-qb", "1"); return; }
+        if (art.getAttribute("data-xgate-qb") === "1" && existingQb && existingQb.parentNode === parent) return;
         if (parent.querySelector && parent.querySelector(".xgate-qb-btn")) { art.setAttribute("data-xgate-qb", "1"); return; }
         var button = document.createElement("button");
         button.type = "button";
@@ -851,7 +875,7 @@
     applyHiddenPosts();
   };
   window.__xgateApplyVerdicts = function (list) { (list || []).forEach(function (v) { if (v && v.id) verdictMap.set(String(v.id), v); }); applyDomVerdicts(); };
-  window.__xgateNavigate = function (url) { if (typeof url === "string" && (url.indexOf("https://x.com/") === 0 || url.indexOf("https://twitter.com/") === 0)) window.location.href = url; };
+  window.__xgateNavigate = function (url) { try { var u = new URL(String(url)); var h = u.host; if (h === "x.com" || h.endsWith(".x.com") || h === "twitter.com" || h.endsWith(".twitter.com")) { window.location.href = u.href; return true; } } catch (_) {} return false; };
   function maybeClickFollowing() {
     try {
       if (followingClicked || !getConfig().defaultFollowing || typeof document === "undefined") return;
@@ -866,7 +890,7 @@
     try {
       if (domObserverStarted || typeof document === "undefined" || typeof MutationObserver === "undefined" || !document.body) return;
       domObserverStarted = true;
-      var obs = new MutationObserver(function () { if (domTimer) return; domTimer = setTimeout(function () { domTimer = null; applyHiddenPosts(); applyDomVerdicts(); applyQuickBlockButtons(); applyVideoDownloadButtons(); syncActivePost(); }, 100); });
+      var obs = new MutationObserver(function (mutations) { var relevant = false; (mutations || []).forEach(function (m) { [m.addedNodes, m.removedNodes].forEach(function (list) { Array.prototype.forEach.call(list || [], function (n) { if (!n || n.nodeType !== 1) return; if (n.tagName === "ARTICLE" || (n.getAttribute && n.getAttribute("data-testid") === "caret") || (n.querySelector && n.querySelector('article, [data-testid="caret"]'))) relevant = true; }); }); }); if (!relevant) return; if (domTimer) return; domTimer = setTimeout(function () { domTimer = null; applyHiddenPosts(); applyDomVerdicts(); applyQuickBlockButtons(); applyVideoDownloadButtons(); syncActivePost(); }, 100); });
       obs.observe(document.body, { childList: true, subtree: true });
     } catch (_) {}
   }
@@ -883,9 +907,9 @@
     var origFetch = window.fetch.bind(window);
     var patchedFetch = function (input, init) {
       var u = urlOf(input);
-      if (isPromotedContent(u) && getConfig().stripAds) { reportEvent({ reason: "ad", category: "ad", entryId: "", handle: "", snippet: "promoted_content stubbed", tweetId: "", score: undefined, surface: surfaceForUrl(u) }); return Promise.resolve(new Response("{}", { status: 200, headers: { "content-type": "application/json" } })); }
-      if (isExtraBlockedURL(u)) { postMessage({ type: "blocked", category: "tracker", url: u, reason: "filter-list", handle: "", snippet: "filter-list", tweetId: "", score: undefined, surface: surfaceForUrl(u) }); return Promise.resolve(new Response("{}", { status: 200, headers: { "content-type": "application/json" } })); }
-      if (isTelemetryURL(u) && getConfig().stripTelemetry) { postMessage({ type: "blocked", category: "tracker", url: u, reason: "telemetry", handle: "", snippet: "telemetry", tweetId: "", score: undefined, surface: surfaceForUrl(u) }); return Promise.resolve(new Response("{}", { status: 200, headers: { "content-type": "application/json" } })); }
+      if (isPromotedContent(u) && getConfig().enabled !== false && getConfig().stripAds) { reportEvent({ reason: "ad", category: "ad", entryId: "", handle: "", snippet: "promoted_content stubbed", tweetId: "", score: undefined, surface: surfaceForUrl(u) }); return Promise.resolve(new Response("{}", { status: 200, headers: { "content-type": "application/json" } })); }
+      if (getConfig().enabled !== false && isExtraBlockedURL(u)) { postMessage({ type: "blocked", category: "tracker", url: u, reason: "filter-list", handle: "", snippet: "filter-list", tweetId: "", score: undefined, surface: surfaceForUrl(u) }); return Promise.resolve(new Response("{}", { status: 200, headers: { "content-type": "application/json" } })); }
+      if (getConfig().enabled !== false && isTelemetryURL(u) && getConfig().stripTelemetry) { postMessage({ type: "blocked", category: "tracker", url: u, reason: "telemetry", handle: "", snippet: "telemetry", tweetId: "", score: undefined, surface: surfaceForUrl(u) }); return Promise.resolve(new Response("{}", { status: 200, headers: { "content-type": "application/json" } })); }
       return origFetch(input, init).then(function (res) {
         if (!isTimelineURL(u) || !res.ok || getConfig().enabled === false) return res;
         var ct = ""; try { ct = (res.headers.get("content-type") || "").toLowerCase(); } catch (_) {}
@@ -913,8 +937,8 @@
     function nativeResponse(self) { return protoRespDesc && protoRespDesc.get ? protoRespDesc.get.call(self) : undefined; }
     function isBinaryType(self) { return self.responseType === "blob" || self.responseType === "arraybuffer" || self.responseType === "document"; }
     function filteredFor(self) {
+      if (!(self.readyState === 4 && self.status >= 200 && self.status < 300 && getConfig().enabled !== false)) return null;
       if (cache && cache.has(self)) return cache.get(self);
-      if (!(self.readyState === 4 && self.status === 200)) return null;
       var out = null;
       try {
         var raw = rawText(self);
@@ -924,10 +948,13 @@
       if (cache) cache.set(self, out); return out;
     }
     XHR.prototype.open = function () {
+      try { delete this.responseText; delete this.response; } catch (_) {}
+      this.__xgateStubKind = ""; this.__xgateTimeline = false; this.__xgateStubbed = false; this.__xgateStubReason = "";
       if (cache) cache.delete(this);
       var u = arguments[1] !== undefined ? String(arguments[1]) : "";
       this.__xgateUrl = u;
-      this.__xgateStubKind = isPromotedContent(u) && getConfig().stripAds ? "ad" : (isExtraBlockedURL(u) || (isTelemetryURL(u) && getConfig().stripTelemetry) ? "tracker" : "");
+      this.__xgateTimeline = isTimelineURL(u);
+      this.__xgateStubKind = getConfig().enabled !== false && isPromotedContent(u) && getConfig().stripAds ? "ad" : (getConfig().enabled !== false && (isExtraBlockedURL(u) || (isTelemetryURL(u) && getConfig().stripTelemetry)) ? "tracker" : "");
       this.__xgateStubReason = this.__xgateStubKind === "tracker" && isExtraBlockedURL(u) ? "filter-list" : (this.__xgateStubKind === "tracker" ? "telemetry" : "");
       this.__xgateStubbed = !!this.__xgateStubKind;
       if (this.__xgateStubbed) {
@@ -966,6 +993,8 @@
     XHR.prototype.__xgatePatched = true;
   }
   if (typeof document !== "undefined" && document.addEventListener) {
-    document.addEventListener("DOMContentLoaded", function () { applyCosmeticCSS(); applyHiddenPosts(); maybeClickFollowing(); startDomObserver(); applyDomVerdicts(); applyQuickBlockButtons(); applyVideoDownloadButtons(); startActivePostTracking(); });
+    var __xgateInitDom = function () { applyCosmeticCSS(); applyHiddenPosts(); maybeClickFollowing(); startDomObserver(); applyDomVerdicts(); applyQuickBlockButtons(); applyVideoDownloadButtons(); startActivePostTracking(); };
+    if (document.readyState !== "loading") { try { __xgateInitDom(); } catch (_) {} }
+    document.addEventListener("DOMContentLoaded", __xgateInitDom);
   }
 })();
