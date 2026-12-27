@@ -1467,9 +1467,24 @@
         if (filled && attempt < 8) continue;
       }
       if (!res.ok) throw new Error("HTTP " + res.status + (isObj(json) && json.errors ? ": " + JSON.stringify(json.errors).slice(0, 200) : ""));
+      if (isObj(json) && Array.isArray(json.errors) && json.errors.length > 0 && (!isObj(json.data) || Object.keys(json.data).length === 0)) throw new Error(String(json.errors[0].message || "GraphQL error"));
       return json;
     }
     throw new Error("HTTP 422: variable retry exhausted");
+  }
+  function extractGraphQLError(json, dataField, expectedTypename) {
+    if (dataField && expectedTypename) {
+      if (!isObj(json) || !isObj(json.data) || !isObj(json.data[dataField])) {
+        if (isObj(json) && Array.isArray(json.errors) && json.errors.length > 0 && json.errors[0]) return String(json.errors[0].message || json.errors[0].reason || "GraphQL error");
+        return "X rejected " + dataField + " (empty response)";
+      }
+      var node = json.data[dataField];
+      if (node.__typename && node.__typename !== expectedTypename) return String(node.reason || node.message || node.__typename + " (expected " + expectedTypename + ")");
+      return "";
+    }
+    if (!isObj(json)) return "";
+    if (Array.isArray(json.errors) && json.errors.length > 0 && json.errors[0]) return String(json.errors[0].message || json.errors[0].reason || "GraphQL error");
+    return "";
   }
   function normalizeXList(l, pinnedSet) {
     if (!isObj(l)) return null;
@@ -1588,12 +1603,19 @@
     var addedHandles = [], memberUserIds = {}, failedHandles = [];
     for (var i = 0; i < Math.min(25, (Array.isArray(payload.handles) ? payload.handles : []).length); i++) {
       var h = String(payload.handles[i]).replace(/^@+/, "");
-      try { var u = await xListResolveUser(h); await xListGraphQL("1ImNJfOJfeJO38c5zFAHAw", "ListMemberAdd", { listId: xListId, userId: u.userId }, true, false); addedHandles.push(u.handle || h); memberUserIds[u.handle || h] = u.userId; }
+      try { var u = await xListResolveUser(h); var addRes = await xListGraphQL("1ImNJfOJfeJO38c5zFAHAw", "ListMemberAdd", { listId: xListId, userId: u.userId }, true, false); var addErr = extractGraphQLError(addRes, "list_member_add_v4", "AddListMemberSuccessResult"); if (addErr) throw new Error(addErr); addedHandles.push(u.handle || h); memberUserIds[u.handle || h] = u.userId; }
       catch (_) { failedHandles.push(h); }
     }
-    var pinOk = false;
-    if (payload.pin !== false) { try { await xListGraphQL("C8H6oUXz3bjA2u_zDgD6xw", "pinListButtonPinMutation", { listId: xListId }, true, false); pinOk = true; } catch (_) { pinOk = false; } }
-    return { list: { xListId: xListId, name: String(payload.name || ""), description: payload.description || "", memberCount: addedHandles.length, isPrivate: isPrivate, isPinned: pinOk, isOwnedByMe: true, ownerHandle: "" }, addedHandles: addedHandles, memberUserIds: memberUserIds, failedHandles: failedHandles };
+    var pinOk = false, pinError = "";
+    if (payload.pin !== false) {
+      try {
+        var pinJson = await xListGraphQL("C8H6oUXz3bjA2u_zDgD6xw", "pinListButtonPinMutation", { listId: xListId }, true, false);
+        var pinErr = extractGraphQLError(pinJson, "pin_timeline", "PinTimelineSuccessResult");
+        if (!pinErr) { pinOk = true; pinError = ""; } else { pinOk = false; pinError = pinErr; }
+      } catch (e) { pinOk = false; pinError = String(e && e.message ? e.message : e) || "X allows up to 5 pinned lists \u2014 unpin one to pin this list."; }
+      if (!pinOk && !pinError) pinError = "X allows up to 5 pinned lists \u2014 unpin one to pin this list.";
+    }
+    return { list: { xListId: xListId, name: String(payload.name || ""), description: payload.description || "", memberCount: addedHandles.length, isPrivate: isPrivate, isPinned: pinOk, isOwnedByMe: true, ownerHandle: "" }, addedHandles: addedHandles, memberUserIds: memberUserIds, failedHandles: failedHandles, pinError: pinError };
   }
   window.__xgateXListAction = async function (requestId, action, payload) {
     payload = payload || {};
@@ -1610,16 +1632,17 @@
         case "fetchMembers": result = await xListFetchMembers(payload); break;
         case "fetchTimeline": result = await xListFetchTimeline(payload); break;
         case "createList": result = await xListCreate(payload); break;
-        case "addMember": { var u1 = await xListResolveUser(payload.handle); await xListGraphQL("1ImNJfOJfeJO38c5zFAHAw", "ListMemberAdd", { listId: String(payload.listId || payload.id || ""), userId: u1.userId }, true, false); result = { listId: String(payload.listId || payload.id || ""), handle: u1.handle, userId: u1.userId }; break; }
+        case "addMember": { var u1 = await xListResolveUser(payload.handle); var addJson = await xListGraphQL("1ImNJfOJfeJO38c5zFAHAw", "ListMemberAdd", { listId: String(payload.listId || payload.id || ""), userId: u1.userId }, true, false); var addErr = extractGraphQLError(addJson, "list_member_add_v4", "AddListMemberSuccessResult"); if (addErr) throw new Error(addErr); result = { listId: String(payload.listId || payload.id || ""), handle: u1.handle, userId: u1.userId }; break; }
+        case "addMembersBulk": { var bulkListId = String(payload.listId || payload.id || ""); var bulkAdded = [], bulkIds = {}, bulkFailed = []; for (var bi = 0; bi < Math.min(25, (Array.isArray(payload.handles) ? payload.handles : []).length); bi++) { var bh = String(payload.handles[bi]).replace(/^@+/, ""); try { var bu = await xListResolveUser(bh); var bJson = await xListGraphQL("1ImNJfOJfeJO38c5zFAHAw", "ListMemberAdd", { listId: bulkListId, userId: bu.userId }, true, false); var bErr = extractGraphQLError(bJson, "list_member_add_v4", "AddListMemberSuccessResult"); if (bErr) throw new Error(bErr); bulkAdded.push(bu.handle || bh); bulkIds[bu.handle || bh] = bu.userId; } catch (_) { bulkFailed.push(bh); } } result = { listId: bulkListId, addedHandles: bulkAdded, memberUserIds: bulkIds, failedHandles: bulkFailed }; break; }
         case "removeMember": { var uid2 = payload.userId ? String(payload.userId) : (await xListResolveUser(payload.handle)).userId; var h2 = payload.handle ? String(payload.handle).replace(/^@+/, "") : ""; await xListGraphQL("yI4F-0PJwTaQ6tTZp4_Ihg", "setListMembershipRemoveMutation", { listId: String(payload.listId || payload.id || ""), userId: uid2 }, true, false); result = { listId: String(payload.listId || payload.id || ""), handle: h2, userId: uid2 }; break; }
-        case "setPinned": await xListGraphQL(payload.pinned ? "C8H6oUXz3bjA2u_zDgD6xw" : "s8Q_YDEJdR4D7sMY1aOerQ", payload.pinned ? "pinListButtonPinMutation" : "pinListButtonUnpinMutation", { listId: String(payload.listId || payload.id || "") }, true, false); result = { listId: String(payload.listId || payload.id || ""), pinned: !!payload.pinned }; break;
+        case "setPinned": { var pinResJson = await xListGraphQL(payload.pinned ? "C8H6oUXz3bjA2u_zDgD6xw" : "s8Q_YDEJdR4D7sMY1aOerQ", payload.pinned ? "pinListButtonPinMutation" : "pinListButtonUnpinMutation", { listId: String(payload.listId || payload.id || "") }, true, false); var pinErr2 = extractGraphQLError(pinResJson, payload.pinned ? "pin_timeline" : "unpin_timeline", payload.pinned ? "PinTimelineSuccessResult" : "UnpinTimelineSuccessResult"); if (pinErr2) throw new Error(pinErr2); result = { listId: String(payload.listId || payload.id || ""), pinned: !!payload.pinned }; break; }
         case "deleteList": await xListGraphQL("CdfhyBdG2b-1JPKML79ziw", "listEditSlotDeleteMutation", { listId: String(payload.listId || payload.id || "") }, true, false); result = { listId: String(payload.listId || payload.id || "") }; break;
         default: throw new Error("Unknown X Lists action: " + action);
       }
       return postResult(Object.assign({ type: "xListsResult", requestId: requestId, action: action, ok: true }, result));
     } catch (err) {
       if (searchBypassDepth > 0) searchBypassDepth--;
-      return postResult({ type: "xListsResult", requestId: requestId, action: action, ok: false, error: String(err && err.message ? err.message : err) });
+      return postResult({ type: "xListsResult", requestId: requestId, action: action, ok: false, listId: String((payload && (payload.listId || payload.id)) || ""), error: String(err && err.message ? err.message : err) });
     }
   };
   api.__xgateXListAction = window.__xgateXListAction;

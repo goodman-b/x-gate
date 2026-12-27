@@ -1488,6 +1488,8 @@ test("createList resolves handles, adds members, pins", async () => {
   const { mock, calls } = xlistMock((op, vars) => {
     if (op === "ListCreate") return jsonRes({ data: { list_create_v2: { rest_id: "555" } } });
     if (op === "UserByScreenName") return jsonRes({ data: { user_result_by_screen_name: { result: { id: vars.screenName === "alice" ? "VXNlcjoxMA==" : "VXNlcjoyMA==", core: { screen_name: vars.screenName, name: vars.screenName } } } } });
+    if (op === "ListMemberAdd") return jsonRes({ data: { list_member_add_v4: { __typename: "AddListMemberSuccessResult" } } });
+    if (op === "pinListButtonPinMutation") return jsonRes({ data: { pin_timeline: { __typename: "PinTimelineSuccessResult" } } });
     return jsonRes({});
   });
   const { sb } = xlistSandbox(mock);
@@ -1503,7 +1505,7 @@ test("createList resolves handles, adds members, pins", async () => {
 });
 
 test("addMember / removeMember / setPinned / deleteList use correct mutations", async () => {
-  const { mock, calls } = xlistMock((op) => op === "UserByScreenName" ? jsonRes({ data: { user: { result: { rest_id: "10", core: { screen_name: "alice" } } } } }) : jsonRes({}));
+  const { mock, calls } = xlistMock((op) => op === "UserByScreenName" ? jsonRes({ data: { user: { result: { rest_id: "10", core: { screen_name: "alice" } } } } }) : op === "ListMemberAdd" ? jsonRes({ data: { list_member_add_v4: { __typename: "AddListMemberSuccessResult" } } }) : op === "pinListButtonPinMutation" ? jsonRes({ data: { pin_timeline: { __typename: "PinTimelineSuccessResult" } } }) : op === "pinListButtonUnpinMutation" ? jsonRes({ data: { unpin_timeline: { __typename: "UnpinTimelineSuccessResult" } } }) : jsonRes({}));
   const { sb } = xlistSandbox(mock);
   const add = await sb.__xgateXListAction("a1", "addMember", { listId: "111", handle: "alice" });
   assert.deepEqual([add.listId, add.handle, add.userId], ["111", "alice", "10"]);
@@ -1519,6 +1521,35 @@ test("addMember / removeMember / setPinned / deleteList use correct mutations", 
   assert.ok(calls.some((c) => c.op === "listEditSlotDeleteMutation" && c.vars.listId === "111"));
 });
 
+test("createList pin PinTimelineErrorResult returns isPinned false and pinError", async () => {
+  const { mock } = xlistMock((op) => {
+    if (op === "ListCreate") return jsonRes({ data: { list_create_v2: { rest_id: "555" } } });
+    if (op === "pinListButtonPinMutation") return jsonRes({ data: { pin_timeline: { __typename: "PinTimelineErrorResult", reason: "You can only pin up to 5 Lists" } } });
+    return jsonRes({});
+  });
+  const { sb } = xlistSandbox(mock);
+  const out = await sb.__xgateXListAction("p1", "createList", { name: "New", handles: [] });
+  assert.equal(out.ok, true); assert.equal(out.list.isPinned, false); assert.ok(out.pinError && out.pinError.includes("5"));
+});
+test("createList pin HTTP 200 errors array returns pinError", async () => {
+  const { mock } = xlistMock((op) => op === "ListCreate" ? jsonRes({ data: { list_create_v2: { rest_id: "556" } } }) : op === "pinListButtonPinMutation" ? jsonRes({ errors: [{ message: "Rate limit exceeded" }] }) : jsonRes({}));
+  const { sb } = xlistSandbox(mock);
+  const out = await sb.__xgateXListAction("p2", "createList", { name: "New2", handles: [] });
+  assert.equal(out.list.isPinned, false); assert.equal(out.pinError, "Rate limit exceeded");
+});
+test("setPinned PinTimelineErrorResult returns ok false with error", async () => {
+  const { mock } = xlistMock((op) => op === "pinListButtonPinMutation" ? jsonRes({ data: { pin_timeline: { __typename: "PinTimelineErrorResult", reason: "You can only pin up to 5 Lists" } } }) : jsonRes({}));
+  const { sb } = xlistSandbox(mock);
+  const out = await sb.__xgateXListAction("p3", "setPinned", { listId: "111", pinned: true });
+  assert.equal(out.ok, false); assert.ok(out.error.includes("5"));
+});
+test("addMembersBulk resolves handles and adds each", async () => {
+  const { mock, calls } = xlistMock((op, vars) => op === "UserByScreenName" ? jsonRes({ data: { user_result_by_screen_name: { result: { id: Buffer.from("User:" + (vars.screenName === "alice" ? "10" : "20")).toString("base64"), core: { screen_name: vars.screenName } } } } }) : jsonRes({ data: { list_member_add_v4: { __typename: "AddListMemberSuccessResult" } } }));
+  const { sb } = xlistSandbox(mock);
+  const out = await sb.__xgateXListAction("b1", "addMembersBulk", { listId: "111", handles: ["alice", "bob"] });
+  assert.equal(out.ok, true); assert.equal(out.listId, "111"); assert.equal(JSON.stringify(out.addedHandles), JSON.stringify(["alice", "bob"])); assert.equal(JSON.stringify(out.memberUserIds), JSON.stringify({ alice: "10", bob: "20" })); assert.equal(JSON.stringify(out.failedHandles), "[]");
+  assert.equal(calls.filter((c) => c.op === "ListMemberAdd").length, 2); assert.ok(calls.filter((c) => c.op === "ListMemberAdd").every((c) => c.vars.listId === "111"));
+});
 test("422 self-healing fills missing variable and retries", async () => {
   let n = 0;
   const { mock, calls } = xlistMock(() => {

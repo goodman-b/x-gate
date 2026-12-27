@@ -175,8 +175,10 @@ struct XWebView: UIViewRepresentable {
             webView.evaluateJavaScript("window.__xgateSetActivePinnedList && window.__xgateSetActivePinnedList(\(literal));") { _, _ in }
         }
         if context.coordinator.lastXHomeRefreshToken != topicLists.xHomeNeedsRefreshToken {
-            context.coordinator.lastXHomeRefreshToken = topicLists.xHomeNeedsRefreshToken
-            if let path = webView.url?.path, path == "/home" || path == "/" { webView.reload() }
+            if let path = webView.url?.path, path == "/home" || path == "/" {
+                context.coordinator.lastXHomeRefreshToken = topicLists.xHomeNeedsRefreshToken
+                webView.reload()
+            }
         }
         for req in topicLists.pendingXListActions {
             guard !context.coordinator.dispatchedXListActionIDs.contains(req.id) else { continue }

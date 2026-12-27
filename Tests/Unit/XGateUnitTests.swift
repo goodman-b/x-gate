@@ -644,6 +644,53 @@ final class TopicListsAndFilterListsTests: XCTestCase {
         XCTAssertEqual(manager.xListsStatus, "Deleted list from X")
     }
 
+    func testCreateListOnXDoubleTapLock() {
+        let manager = TopicListsManager()
+        manager.createListOnX(name: "Dup", handles: [])
+        XCTAssertTrue(manager.isCreatingXList); XCTAssertEqual(manager.pendingXListActions.count, 1)
+        manager.createListOnX(name: "Dup", handles: [])
+        XCTAssertEqual(manager.pendingXListActions.count, 1)
+        guard let req = manager.pendingXListActions.first else { return }
+        manager.handleXListActionResult(["action": "createList", "requestId": req.id, "ok": false, "error": "boom"])
+        XCTAssertFalse(manager.isCreatingXList); XCTAssertEqual(manager.creatingXListProgress, "")
+    }
+    func testCreateListPinErrorSetsNoticeAndUnpinned() {
+        let manager = TopicListsManager()
+        manager.handleXListActionResult(["action": "createList", "ok": true, "pinError": "You can only pin up to 5 Lists", "list": ["xListId": "777", "name": "PinnedFail", "description": "", "memberCount": 0, "isPrivate": true, "isPinned": false, "isOwnedByMe": true, "ownerHandle": "me"], "addedHandles": [], "memberUserIds": [:]])
+        XCTAssertEqual(manager.lists.first(where: { $0.xListId == "777" })?.isPinned, false)
+        XCTAssertEqual(manager.xListsNotice, "You can only pin up to 5 Lists")
+        XCTAssertFalse(manager.isCreatingXList)
+    }
+    func testSetPinnedOnXRollsBackOnFailure() {
+        let manager = TopicListsManager()
+        var list = TopicFollowList(name: "PinMe", topic: "", handles: [], isPinned: false, xListId: "888")
+        manager.lists.append(list)
+        manager.setPinnedOnX(true, for: list.id)
+        XCTAssertTrue(manager.lists.first(where: { $0.id == list.id })?.isPinned ?? false)
+        XCTAssertTrue(manager.pinningListIDs.contains(list.id))
+        guard let req = manager.pendingXListActions.last else { return }
+        manager.handleXListActionResult(["action": "setPinned", "requestId": req.id, "ok": false, "listId": "888", "error": "You can only pin up to 5 Lists"])
+        XCTAssertFalse(manager.lists.first(where: { $0.id == list.id })?.isPinned ?? true)
+        XCTAssertFalse(manager.pinningListIDs.contains(list.id))
+        XCTAssertEqual(manager.xListsError, "You can only pin up to 5 Lists")
+    }
+    func testAddHandlesBulkOnXAndResult() {
+        let manager = TopicListsManager()
+        var list = TopicFollowList(name: "Bulk", topic: "", handles: ["alice"], xListId: "999", memberUserIds: ["alice": "10"])
+        manager.lists.append(list)
+        manager.addHandlesBulkOnX(["alice", "bob", "carol"], to: list.id)
+        XCTAssertEqual(manager.pendingXListActions.count, 1)
+        XCTAssertEqual(manager.pendingXListActions.first?.action, "addMembersBulk")
+        XCTAssertTrue(manager.mutatingMemberListIDs.contains(list.id))
+        manager.handleXListActionResult(["action": "addMembersBulk", "ok": true, "listId": "999", "addedHandles": ["bob", "carol"], "memberUserIds": ["bob": "20", "carol": "30"], "failedHandles": ["dave"]])
+        let updated = manager.lists.first(where: { $0.id == list.id })
+        XCTAssertEqual(updated?.handles, ["alice", "bob", "carol"])
+        XCTAssertEqual(updated?.memberUserIds["bob"], "20"); XCTAssertEqual(updated?.memberUserIds["carol"], "30")
+        XCTAssertEqual(updated?.memberCount, 3)
+        XCTAssertFalse(manager.mutatingMemberListIDs.contains(list.id))
+        XCTAssertEqual(manager.xListsStatus, "Added 2 to Bulk on X")
+        XCTAssertTrue(manager.xListsNotice?.contains("dave") ?? false)
+    }
     func testFormatFollowerCount() {
         XCTAssertEqual(TopicListsManager.formatFollowerCount(0), "0")
         XCTAssertEqual(TopicListsManager.formatFollowerCount(999), "999")

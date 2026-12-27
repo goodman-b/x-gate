@@ -85,6 +85,12 @@ final class XGateUITests: XCTestCase {
         tapTab(app, title: "Lists")
         capture(app, name: "04-lists-follow.png")
 
+        let discoverSegment = app.segmentedControls.buttons["Discover"].exists ? app.segmentedControls.buttons["Discover"] : app.buttons["Discover"].firstMatch
+        if discoverSegment.waitForExistence(timeout: 5) {
+            discoverSegment.tap()
+        }
+        capture(app, name: "04d-lists-discover.png")
+
         let pruneSegment = app.segmentedControls.buttons["Prune"].exists ? app.segmentedControls.buttons["Prune"] : app.buttons["Prune"].firstMatch
         if pruneSegment.waitForExistence(timeout: 5) {
             pruneSegment.tap()

@@ -87,6 +87,7 @@ final class TimelineAuditor {
     }
 
     static func auditList(_ list: TopicFollowList, tweets: [NativeFeedTweet], settings: FilterSettings) -> [AuditedAccount] {
+        let allowed = Set(list.handles.map(normalize).filter { !$0.isEmpty })
         var acc: [String: Accumulator] = [:]
         for handle in list.handles {
             let normalized = normalize(handle)
@@ -95,6 +96,7 @@ final class TimelineAuditor {
         for tweet in tweets {
             let handle = normalize(tweet.handle)
             guard !handle.isEmpty else { continue }
+            if !allowed.isEmpty, !allowed.contains(handle) { continue }
             var a = acc[handle] ?? Accumulator()
             a.postsSeen += 1
             let (score, reasons) = heuristicScore(text: tweet.text, bio: tweet.bio)

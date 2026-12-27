@@ -770,26 +770,30 @@ struct ControlPlaneView: View {
 
     @State private var showAddList = false
     @State private var listsSegment = "Follow Lists"
-    @State private var newListName = ""
-    @State private var newListHandle = ""
-    @State private var listAddHandles: [String: String] = [:]
-    @State private var newListPrivate: Bool = true
     @State private var pruneScopeListID: String? = nil
-    @State private var pendingDeleteList: TopicFollowList? = nil
 
     private var listsTab: some View {
         ScrollView {
             VStack(spacing: 14) {
                 Picker("Lists", selection: $listsSegment) {
-                    Text("X Lists").tag("Follow Lists")
+                    Text("My Lists").tag("Follow Lists")
+                    Text("Discover").tag("Discover")
                     Text("Prune").tag("Prune")
                     Text("Blocklists").tag("Ad Blocklists")
                 }
                 .pickerStyle(.segmented)
                 if listsSegment == "Follow Lists" {
-                    followListsView
+                    XListsHomeView(topicLists: topicLists, settings: settings, onOpenURL: onOpenURL,
+                                   onOpenNativeFeed: { nativeFeedList = $0 },
+                                   onAuditList: auditList,
+                                   onDismissControlPlane: { dismiss() })
+                } else if listsSegment == "Discover" {
+                    XListsDiscoverView(topicLists: topicLists, settings: settings, onOpenURL: onOpenURL,
+                                       onDismissControlPlane: { dismiss() })
                 } else if listsSegment == "Prune" {
-                    pruneTimelinesView
+                    XListsPruneView(topicLists: topicLists, settings: settings, telemetry: telemetry,
+                                    pruneScopeListID: $pruneScopeListID, onOpenURL: onOpenURL,
+                                    onDismissControlPlane: { dismiss() })
                 } else {
                     adBlocklistsView
                 }
@@ -804,380 +808,11 @@ struct ControlPlaneView: View {
         .sheet(item: $nativeFeedList) { list in NativeListFeedView(list: list, topicLists: topicLists, videoDownloader: videoDownloader, onOpenURL: onOpenURL) }
     }
 
-    private var followListsView: some View {
-        VStack(spacing: 14) {
-            CardSection(title: "My X Lists", icon: "list.bullet.rectangle.portrait", info: "Your real X Lists synced with your X account. Pin a list to add it directly to X's top timelines, manage members, or audit for slop in Prune.") {
-                HStack(spacing: 8) {
-                    Button("Sync from X") { topicLists.syncFromX() }.buttonStyle(.bordered).accessibilityIdentifier("syncXListsButton")
-                    if topicLists.isSyncingXLists { ProgressView().scaleEffect(0.8) }
-                    if let s = topicLists.xListsStatus, !s.isEmpty { Text(s).font(.caption.bold()).foregroundStyle(.green).padding(.horizontal, 8).padding(.vertical, 4).background(Color.green.opacity(0.15), in: Capsule()) }
-                    if let e = topicLists.xListsError, !e.isEmpty { Text(e).font(.caption.bold()).foregroundStyle(xgateAmber) }
-                }
-                TextField("New X List name", text: $newListName).textFieldStyle(.roundedBorder)
-                        .focused($isInputFocused)
-                HStack(spacing: 8) {
-                    TextField("@handle (optional)", text: $newListHandle)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
-                    Button("+ Create on X") {
-                        let name = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !name.isEmpty else { return }
-                        topicLists.createListOnX(name: name, topic: topicLists.discoverTopic, handles: newListHandle.isEmpty ? [] : [newListHandle], isPrivate: newListPrivate, pin: true)
-                        newListName = ""; newListHandle = ""
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(newListName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                Toggle("Private X List", isOn: $newListPrivate).font(.caption.bold())
-                if topicLists.lists.isEmpty {
-                    Text("No X Lists yet — tap Sync from X or create one above.").font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(topicLists.lists) { list in
-                    followListCard(list)
-                }
-            }
-            if !duplicateAddNote.isEmpty {
-                Text(duplicateAddNote).font(.caption.bold()).foregroundStyle(xgateAmber)
-            }
-            CardSection(title: "Discover Accounts by Topic", icon: "magnifyingglass", info: "Search live X for real accounts posting about a topic, then save the best ones straight to a real X List pinned to your X timelines.") {
-                TextField("Topic (e.g. local LLMs, SwiftUI, robotics)", text: $topicLists.discoverTopic)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
-                HStack(spacing: 10) {
-                    Button {
-                        if let url = topicLists.searchURLForTopic(topicLists.discoverTopic) { onOpenURL(url); dismiss() }
-                    } label: {
-                        Label("Scan X", systemImage: "magnifyingglass")
-                            .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, minHeight: 38)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(topicLists.searchURLForTopic(topicLists.discoverTopic) == nil)
-                    Button {
-                        topicLists.discoverTopicLive(query: topicLists.discoverTopic, settings: settings, fallback: settings.feedBuffer)
-                    } label: {
-                        HStack(spacing: 6) { if topicLists.isSearchingTopic { ProgressView().scaleEffect(0.7) }; Text("Discover") }
-                            .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, minHeight: 38)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(topicLists.isSearchingTopic || topicLists.discoverTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                if topicLists.isSearchingTopic {
-                    HStack(spacing: 8) { ProgressView().scaleEffect(0.8); Text("Searching live X for \u{201C}\(topicLists.discoverTopic)\u{201D} (Top + People)\u{2026}") }.font(.caption).foregroundStyle(.secondary)
-                }
-                if let err = topicLists.searchError, !err.isEmpty { Text(err).font(.caption).foregroundStyle(xgateAmber) }
-                if !topicLists.discoveredAccounts.isEmpty {
-                    Button("Create X List & Pin (\(topicLists.discoveredAccounts.count))") {
-                        topicLists.createListOnX(name: topicLists.lastDiscoveryTopic.isEmpty ? "Curated" : topicLists.lastDiscoveryTopic, topic: topicLists.lastDiscoveryTopic, handles: topicLists.discoveredAccounts.map(\.handle), isPrivate: true, pin: true)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("createXListFromDiscover")
-                    Text("Discovered Accounts").font(.subheadline.bold()).foregroundStyle(.white)
-                    ForEach(topicLists.discoveredAccounts) { account in discoveredAccountCard(account) }
-                } else if !topicLists.isSearchingTopic && topicLists.lastDiscoveryTopic.isEmpty == false && topicLists.suggestions.isEmpty {
-                    Text("No accounts matched. Tip: add a keyword, e.g. \u{201C}\(topicLists.discoverTopic) benchmarks\u{201D}.").font(.caption).foregroundStyle(.secondary)
-                }
-                if topicLists.suggestions.isEmpty {
-                    Text("Tap Discover for a live X search, or Scan X to collect posts first")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                if !topicLists.suggestions.isEmpty && topicLists.suggestions.allSatisfy({ $0.matchedTerms.isEmpty }) && !topicLists.lastDiscoveryTopic.isEmpty {
-                    Text("No exact keyword matches in collected posts — showing top clean high-signal authors. Tap Scan X Search first to collect posts on this topic.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                if !topicLists.suggestions.isEmpty {
-                    Text("Suggested Accounts").font(.subheadline.bold()).foregroundStyle(.white)
-                    ForEach(topicLists.suggestions) { suggestion in
-                        suggestionCard(suggestion)
-                    }
-                }
-            }
-        }
-    }
-
-    private func suggestionCard(_ suggestion: AccountSuggestion) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("@\(suggestion.handle)").font(.subheadline.bold()).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
-                Spacer()
-                Text(String(format: "%.1f", suggestion.signalScore)).font(.caption2.bold()).monospacedDigit()
-                    .padding(.horizontal, 7).padding(.vertical, 3).background(Color.blue.opacity(0.15), in: Capsule()).foregroundStyle(.blue)
-            }
-            Text("\(suggestion.displayName) · \(suggestion.organicCount) post\(suggestion.organicCount == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            if !suggestion.bio.isEmpty { Text(suggestion.bio).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-            if !suggestion.matchedTerms.isEmpty {
-                Text("Matches: \(suggestion.matchedTerms.joined(separator: ", "))").font(.caption2).foregroundStyle(.teal)
-            }
-            if !suggestion.sampleText.isEmpty { Text(suggestion.sampleText).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-            HStack(spacing: 8) {
-                if let url = topicLists.profileURL(for: suggestion.handle) {
-                    Button { onOpenURL(url); dismiss() } label: { Text("Profile").font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 30) }
-                        .buttonStyle(.bordered)
-                }
-                Menu {
-                    if topicLists.lists.isEmpty {
-                        Button("+ New X List for \(topicLists.lastDiscoveryTopic.isEmpty ? "topic" : topicLists.lastDiscoveryTopic)") {
-                            topicLists.createListOnX(name: topicLists.lastDiscoveryTopic.isEmpty ? "Follow List" : topicLists.lastDiscoveryTopic, topic: topicLists.lastDiscoveryTopic, handles: [suggestion.handle], isPrivate: true, pin: true)
-                        }
-                    } else {
-                        ForEach(topicLists.lists) { list in
-                            Button(list.name) {
-                                if !topicLists.addHandleOnX(suggestion.handle, to: list.id) { duplicateAddNote = "Already in list" } else { duplicateAddNote = "" }
-                            }
-                        }
-                        Divider()
-                        Button("+ New X List for \(topicLists.lastDiscoveryTopic.isEmpty ? "topic" : topicLists.lastDiscoveryTopic)") {
-                            topicLists.createListOnX(name: topicLists.lastDiscoveryTopic.isEmpty ? "Follow List" : topicLists.lastDiscoveryTopic, topic: topicLists.lastDiscoveryTopic, handles: [suggestion.handle], isPrivate: true, pin: true)
-                        }
-                    }
-                } label: {
-                    Text("+ Add to X List").font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 30)
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
-    }
-
-    private func discoveredAccountCard(_ account: DiscoveredAccount) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("@\(account.handle)").font(.subheadline.bold()).foregroundStyle(.white)
-                if account.verified { Image(systemName: "checkmark.seal.fill").foregroundStyle(.blue).font(.caption) }
-                Spacer()
-                Text(TopicListsManager.formatFollowerCount(account.followers)).font(.caption2.bold()).monospacedDigit().padding(.horizontal, 7).padding(.vertical, 3).background(Color.blue.opacity(0.15), in: Capsule()).foregroundStyle(.blue)
-            }
-            Text(account.displayName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            if !account.bio.isEmpty { Text(account.bio).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-            Text(account.whyFollow).font(.caption).foregroundStyle(.teal).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                if let url = topicLists.profileURL(for: account.handle) {
-                    Button { onOpenURL(url); dismiss() } label: { Text("Open Profile").font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 30) }.buttonStyle(.bordered)
-                }
-                Menu {
-                    if topicLists.lists.isEmpty { Button("+ New X List for \(topicLists.lastDiscoveryTopic)") { topicLists.createListOnX(name: topicLists.lastDiscoveryTopic.isEmpty ? "Follow List" : topicLists.lastDiscoveryTopic, topic: topicLists.lastDiscoveryTopic, handles: [account.handle], isPrivate: true, pin: true) } }
-                    else { ForEach(topicLists.lists) { list in Button(list.name) { if !topicLists.addHandleOnX(account.handle, to: list.id) { duplicateAddNote = "Already in list" } else { duplicateAddNote = "" } } }; Divider(); Button("+ New X List") { topicLists.createListOnX(name: topicLists.lastDiscoveryTopic.isEmpty ? "Follow List" : topicLists.lastDiscoveryTopic, topic: topicLists.lastDiscoveryTopic, handles: [account.handle], isPrivate: true, pin: true) } }
-                } label: { Text("+ Add to X List").font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 30) }.buttonStyle(.borderedProminent)
-            }
-        }.padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
-    }
-
-    private func followListCard(_ list: TopicFollowList) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(list.name).font(.subheadline.bold()).foregroundStyle(.white).lineLimit(1)
-                if list.isPrivate { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary) }
-                Spacer()
-                Button { topicLists.setPinnedOnX(!list.isPinned, for: list.id) } label: {
-                    Label(list.isPinned ? "Pinned" : "Pin on X", systemImage: list.isPinned ? "pin.fill" : "pin")
-                        .font(.caption.bold())
-                }
-                .buttonStyle(.bordered)
-                .tint(list.isPinned ? xgateAmber : .blue)
-                .accessibilityIdentifier("pinListButton")
-                .accessibilityLabel(list.isPinned ? "Unpin from X top For you | Following bar" : "Pin into X top For you | Following bar")
-                .help(list.isPinned ? "Pinned into X's top For you | Following bar" : "Pin into X's top For you | Following bar")
-                Button(role: .destructive) { if list.isSyncedToX { pendingDeleteList = list } else { topicLists.deleteList(id: list.id) } } label: {
-                    Image(systemName: "trash").font(.caption.bold())
-                }
-                .accessibilityLabel("Delete \(list.name)")
-                .confirmationDialog("Delete this X List?", isPresented: Binding(get: { pendingDeleteList?.id == list.id }, set: { if !$0 { pendingDeleteList = nil } }), titleVisibility: .visible) {
-                    Button("Delete from X", role: .destructive) { if let l = pendingDeleteList { topicLists.deleteListOnX(id: l.id) }; pendingDeleteList = nil }
-                    Button("Cancel", role: .cancel) { pendingDeleteList = nil }
-                }
-            }
-            HStack(spacing: 6) {
-                if list.isSyncedToX {
-                    Text("On X").font(.caption2.bold()).foregroundStyle(.teal).padding(.horizontal, 7).padding(.vertical, 3).background(Color.teal.opacity(0.15), in: Capsule())
-                } else {
-                    Text("Local").font(.caption2.bold()).foregroundStyle(.secondary).padding(.horizontal, 7).padding(.vertical, 3).background(Color.white.opacity(0.1), in: Capsule())
-                    Button("Push to X") { topicLists.pushLocalListToX(list) }.font(.caption2.bold()).buttonStyle(.bordered)
-                }
-                Text("\(list.displayMemberCount) member\(list.displayMemberCount == 1 ? "" : "s")").font(.caption2.bold())
-                    .padding(.horizontal, 7).padding(.vertical, 3).background(Color.blue.opacity(0.15), in: Capsule()).foregroundStyle(.blue)
-                if TimelineAuditor.auditList(list, tweets: topicLists.tweets(for: list.id), settings: settings).contains(where: { $0.verdict == .noisy }) {
-                    Text("Prune").font(.caption2.bold()).foregroundStyle(.red)
-                        .padding(.horizontal, 7).padding(.vertical, 3).background(Color.red.opacity(0.15), in: Capsule())
-                }
-                Spacer()
-            }
-            if list.isSyncedToX && list.handles.isEmpty && list.memberCount > 0 {
-                Button { topicLists.loadMembersFromX(for: list) } label: {
-                    HStack { if topicLists.loadingMembersListIDs.contains(list.id) { ProgressView().scaleEffect(0.7) }; Text("Load Members from X") }.font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 34)
-                }.buttonStyle(.bordered).disabled(topicLists.loadingMembersListIDs.contains(list.id))
-            }
-            if !list.handles.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(list.handles, id: \.self) { handle in
-                            HStack(spacing: 4) {
-                                Text("@\(handle)").font(.caption.bold()).foregroundStyle(.white)
-                                Button { topicLists.removeHandleOnX(handle, from: list.id) } label: {
-                                    Image(systemName: "xmark").font(.caption2.bold()).foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.horizontal, 9).padding(.vertical, 6)
-                            .background(Color.white.opacity(0.08), in: Capsule())
-                        }
-                    }
-                }
-            }
-            HStack(spacing: 8) {
-                TextField("+ @handle", text: Binding(get: { listAddHandles[list.id] ?? "" }, set: { listAddHandles[list.id] = $0 }))
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
-                Button("Add") {
-                    if let value = listAddHandles[list.id], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        if topicLists.addHandleOnX(value, to: list.id) {
-                            addHandleNotes[list.id] = nil; listAddHandles[list.id] = ""
-                        } else {
-                            addHandleNotes[list.id] = "Already in list"
-                        }
-                    }
-                }.buttonStyle(.bordered)
-                if let note = addHandleNotes[list.id] {
-                    Text(note).font(.caption.bold()).foregroundStyle(xgateAmber)
-                }
-            }
-            Button { nativeFeedList = list } label: {
-                Label("Native Feed", systemImage: "list.bullet.rectangle.portrait")
-                    .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 42)
-            }
-            .buttonStyle(.borderedProminent).tint(.blue)
-            .accessibilityIdentifier("nativeFeedButton")
-            .disabled(list.handles.isEmpty && list.memberCount == 0)
-            Button {
-                if let url = topicLists.liveFeedURL(for: list) { onOpenURL(url); dismiss() }
-            } label: {
-                Label("Open Timeline on X", systemImage: "safari")
-                    .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 42)
-            }
-            .buttonStyle(.bordered)
-            .disabled(topicLists.liveFeedURL(for: list) == nil)
-            Button {
-                pruneScopeListID = list.id
-                topicLists.loadMembersFromX(for: list)
-                topicLists.loadTimelineFromX(for: list)
-                listsSegment = "Prune"
-            } label: {
-                Label("Prune / Audit", systemImage: "scissors")
-                    .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 42)
-            }
-            .buttonStyle(.bordered)
-        }
-        .padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
-    }
-
-    @State private var showCleanInPrune = false
-    @State private var pruneRefreshToken = 0
-
-    private var pruneAudit: [AuditedAccount] {
-        let _ = pruneRefreshToken
-        if let list = topicLists.lists.first(where: { $0.id == pruneScopeListID }) {
-            return TimelineAuditor.auditList(list, tweets: topicLists.tweets(for: list.id), settings: settings)
-        }
-        let recent: [TelemetryEvent] = settings.recentEvents.map { event in
-            TelemetryEvent(ts: "", device: "", app_version: "", surface: event.surface,
-                           tweet_id: event.tweetId, handle: event.handle, is_blue: 0, is_reply: 0,
-                           is_repost: 0, has_media: 0, snippet: event.snippet, decision: event.category,
-                           engine: "ui", score: event.score ?? 0, reason: event.reason, latency_ms: 0)
-        }
-        // Merge real persisted TelemetryStore events (apple_ai / heuristic) with
-        // in-memory recent events, deduped by tweet_id + decision.
-        var seen = Set<String>()
-        var events: [TelemetryEvent] = []
-        for event in telemetry.allEventsSnapshot() + recent {
-            if !event.tweet_id.isEmpty {
-                let key = "\(event.tweet_id)|\(event.decision)"
-                guard seen.insert(key).inserted else { continue }
-            }
-            events.append(event)
-        }
-        return TimelineAuditor.audit(events: events, feedBuffer: settings.feedBuffer, lists: topicLists.lists, settings: settings)
-    }
-
-    private var pruneTimelinesView: some View {
-        let audit = pruneAudit
-        let noisy = audit.filter { $0.verdict == .noisy }
-        let watch = audit.filter { $0.verdict == .watch }
-        let clean = audit.filter { $0.verdict == .clean }
-        return VStack(spacing: 14) {
-            CardSection(title: "Timeline Hygiene", icon: "scissors", info: "Reviews accounts from your Following feed and Follow Lists using on-device telemetry & heuristics. Mute locally, prune from a list, or jump straight to their profile to unfollow on X.") {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        Button("Home & Following") { pruneScopeListID = nil }.font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 6).background(pruneScopeListID == nil ? Color.blue : Color.white.opacity(0.08), in: Capsule()).foregroundStyle(pruneScopeListID == nil ? .white : .secondary)
-                        ForEach(topicLists.lists) { list in
-                            Button(list.name) {
-                                pruneScopeListID = list.id
-                                if topicLists.cachedFeedsByListID[list.id]?.isEmpty != false { topicLists.loadTimelineFromX(for: list) }
-                                if list.handles.isEmpty { topicLists.loadMembersFromX(for: list) }
-                            }.font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 6).background(pruneScopeListID == list.id ? Color.blue : Color.white.opacity(0.08), in: Capsule()).foregroundStyle(pruneScopeListID == list.id ? .white : .secondary)
-                        }
-                    }
-                }
-                if let scoped = topicLists.lists.first(where: { $0.id == pruneScopeListID }), topicLists.isLoadingNativeFeed || topicLists.loadingMembersListIDs.contains(scoped.id) {
-                    HStack(spacing: 8) { ProgressView().scaleEffect(0.8); Text("Loading \(scoped.name) from X…").font(.caption).foregroundStyle(.secondary) }
-                }
-                HStack(spacing: 8) {
-                    pruneStat("Noisy", noisy.count, .red)
-                    pruneStat("Watch", watch.count, xgateAmber)
-                    pruneStat("Clean", clean.count, .green)
-                    Spacer()
-                    Button("Refresh Audit") { pruneRefreshToken += 1 }.buttonStyle(.bordered)
-                }
-                if audit.isEmpty {
-                    Text("Scroll your Following or For You feed to analyze accounts locally.").font(.caption).foregroundStyle(.secondary)
-                } else {
-                    ForEach(noisy + watch) { account in pruneAccountRow(account) }
-                    Toggle("Show Clean high-signal accounts", isOn: $showCleanInPrune)
-                    if showCleanInPrune { ForEach(clean) { account in pruneAccountRow(account) } }
-                }
-            }
-        }
-    }
-
-    private func pruneStat(_ label: String, _ count: Int, _ tint: Color) -> some View {
-        VStack(spacing: 2) {
-            Text("\(count)").font(.headline.bold()).foregroundStyle(.white).monospacedDigit()
-            Text(label).font(.caption2.bold()).foregroundStyle(tint)
-        }
-        .frame(maxWidth: .infinity).padding(.vertical, 8)
-        .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private func pruneAccountRow(_ account: AuditedAccount) -> some View {
-        let badge: String = account.verdict == .clean ? "Clean · \(account.postsSeen) post\(account.postsSeen == 1 ? "" : "s")" : "\(account.slopCount)/\(account.postsSeen) slop"
-        let tint: Color = account.verdict == .noisy ? .red : account.verdict == .watch ? xgateAmber : .green
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("@\(account.handle)").font(.subheadline.bold()).foregroundStyle(.white)
-                Text(badge).font(.caption2.bold()).foregroundStyle(tint)
-                    .padding(.horizontal, 7).padding(.vertical, 3).background(tint.opacity(0.15), in: Capsule())
-                if account.isMuted { Text("Muted").font(.caption2.bold()).foregroundStyle(.secondary) }
-                if account.isVIP { Text("VIP").font(.caption2.bold()).foregroundStyle(.green) }
-                Spacer()
-            }
-            if !account.topReasons.isEmpty { Text(account.topReasons.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary) }
-            if !account.inListNames.isEmpty { Text("In: \(account.inListNames.joined(separator: ", "))").font(.caption).foregroundStyle(.teal) }
-            if !account.sampleSnippet.isEmpty { Text(account.sampleSnippet).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    Button("Mute") { settings.muteAuthor(account.handle) }.buttonStyle(.bordered).font(.caption.bold())
-                    Button("Unfollow") { if let url = URL(string: "https://x.com/\(account.handle)") { onOpenURL(url) }; dismiss() }.buttonStyle(.bordered).font(.caption.bold())
-                    if !account.inListIDs.isEmpty {
-                        Button("Prune") { if let scoped = pruneScopeListID { topicLists.removeHandleOnX(account.handle, from: scoped) } else { for id in account.inListIDs { topicLists.removeHandleOnX(account.handle, from: id) } } }.buttonStyle(.bordered).font(.caption.bold())
-                    }
-                    Button("VIP") { settings.addVIP(account.handle) }.buttonStyle(.bordered).font(.caption.bold())
-                    if account.verdict == .clean {
-                        Menu {
-                            ForEach(topicLists.lists) { list in Button(list.name) { topicLists.addHandleOnX(account.handle, to: list.id) } }
-                            Divider()
-                            Button("+ New X List") { topicLists.createListOnX(name: "High Signal", topic: "", handles: [account.handle], isPrivate: true, pin: true) }
-                        } label: { Text("+ Add to X List").font(.caption.bold()) }.buttonStyle(.borderedProminent)
-                    }
-                }
-            }
-        }
-        .padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
+    private func auditList(_ list: TopicFollowList) {
+        pruneScopeListID = list.id
+        topicLists.loadMembersFromX(for: list)
+        topicLists.loadTimelineFromX(for: list)
+        listsSegment = "Prune"
     }
 
     private var adBlocklistsView: some View {
@@ -1217,7 +852,7 @@ struct ControlPlaneView: View {
                         }
                         .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(XListPrimaryButtonStyle())
                     .disabled(listsManager.isRefreshing)
                 }
 
@@ -1255,8 +890,6 @@ struct ControlPlaneView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(16)
-            .padding(.bottom, 76)
     }
 
     private func listCard(_ sub: FilterListSubscription, isCustom: Bool = false) -> some View {

@@ -199,8 +199,24 @@ final class TopicListsManager: ObservableObject {
     @Published var xListsError: String? = nil
     @Published var xHomeNeedsRefreshToken: Int = 0
     @Published var loadingMembersListIDs: Set<String> = []
+    @Published var isCreatingXList: Bool = false
+    @Published var creatingXListProgress: String = ""
+    @Published var pinningListIDs: Set<String> = []
+    @Published var mutatingMemberListIDs: Set<String> = []
+    @Published var xListsNotice: String? = nil
     private var pushLocalListByRequestId: [String: String] = [:]
+    private var pendingMembersListByRequestId: [String: String] = [:]
+    private var pendingBulkAddListByRequestId: [String: String] = [:]
+    private var createWatchdogTask: Task<Void, Never>?
+    private var creatingRequestId: String? = nil
+    private var creatingRequestedPin: Bool = true
+    private var pendingPinRollback: [String: (listId: String, previousPinned: Bool)] = [:]
+    private var pendingAddRollback: [String: (listId: String, handle: String)] = [:]
+    private var pendingRemoveRollback: [String: (listId: String, handle: String, userId: String?)] = [:]
 
+    var pinnedXLists: [TopicFollowList] { lists.filter { $0.isSyncedToX && $0.isPinned } }
+    var unpinnedXLists: [TopicFollowList] { lists.filter { $0.isSyncedToX && !$0.isPinned } }
+    var localDraftLists: [TopicFollowList] { lists.filter { !$0.isSyncedToX } }
     var pinnedLists: [TopicFollowList] { lists.filter(\.isPinned) }
     var localOnlyPinnedLists: [TopicFollowList] { lists.filter { $0.isPinned && !$0.isSyncedToX } }
 
@@ -578,37 +594,73 @@ final class TopicListsManager: ObservableObject {
     }
     func consumePendingXListAction(id: String) { pendingXListActions.removeAll { $0.id == id } }
     func syncFromX() { guard !isSyncingXLists else { return }; isSyncingXLists = true; xListsError = nil; _ = enqueueXListAction("fetchLists", payload: [:]) }
-    func loadMembersFromX(for list: TopicFollowList) { guard let xid = list.xListId, !xid.isEmpty else { return }; loadingMembersListIDs.insert(list.id); _ = enqueueXListAction("fetchMembers", payload: ["listId": xid]) }
+    func loadMembersFromX(for list: TopicFollowList) { guard let xid = list.xListId, !xid.isEmpty else { return }; loadingMembersListIDs.insert(list.id); let req = enqueueXListAction("fetchMembers", payload: ["listId": xid]); pendingMembersListByRequestId[req.id] = list.id }
     func loadTimelineFromX(for list: TopicFollowList) {
         guard let xid = list.xListId, !xid.isEmpty else { loadNativeFeed(for: list); return }
         isLoadingNativeFeed = true; nativeFeedError = nil; lastNativeFeedListId = list.id
         _ = enqueueXListAction("fetchTimeline", payload: ["listId": xid, "count": 30])
     }
+    func existingList(named name: String) -> TopicFollowList? {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        return lists.first(where: { $0.isSyncedToX && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(clean) == .orderedSame }) ?? lists.first(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(clean) == .orderedSame })
+    }
     func createListOnX(name: String, topic: String = "", description: String = "", handles: [String] = [], isPrivate: Bool = true, pin: Bool = true) {
-        isSyncingXLists = true; xListsError = nil
-        _ = enqueueXListAction("createList", payload: ["name": name, "description": description.isEmpty ? topic : description, "isPrivate": isPrivate, "handles": TopicFollowList.normalize(handles), "pin": pin])
+        guard !isCreatingXList else { return }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else { return }
+        isCreatingXList = true; isSyncingXLists = true; creatingXListProgress = "Creating \(cleanName) on X…"; xListsError = nil; xListsNotice = nil
+        let req = enqueueXListAction("createList", payload: ["name": cleanName, "description": description.isEmpty ? topic : description, "isPrivate": isPrivate, "handles": TopicFollowList.normalize(handles), "pin": pin])
+        creatingRequestId = req.id
+        creatingRequestedPin = pin
+        createWatchdogTask?.cancel()
+        let reqId = req.id
+        createWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled, let self, self.creatingRequestId == reqId else { return }
+            self.isCreatingXList = false; self.isSyncingXLists = false; self.creatingXListProgress = ""
+            self.xListsError = "Timed out creating list on X — tap Sync from X to check."
+        }
     }
     func pushLocalListToX(_ list: TopicFollowList) {
+        creatingRequestedPin = list.isPinned
         let req = enqueueXListAction("createList", payload: ["name": list.name, "description": list.descriptionText.isEmpty ? list.topic : list.descriptionText, "isPrivate": list.isPrivate, "handles": TopicFollowList.normalize(list.handles), "pin": list.isPinned])
         pushLocalListByRequestId[req.id] = list.id
     }
     @discardableResult func addHandleOnX(_ handle: String, to listId: String) -> Bool {
         guard addHandle(handle, to: listId) else { return false }
         if let list = lists.first(where: { $0.id == listId }), let xid = list.xListId, !xid.isEmpty {
-            _ = enqueueXListAction("addMember", payload: ["listId": xid, "handle": TopicFollowList.normalize(handle)])
+            let req = enqueueXListAction("addMember", payload: ["listId": xid, "handle": TopicFollowList.normalize(handle)])
+            pendingAddRollback[req.id] = (listId: listId, handle: TopicFollowList.normalize(handle))
+            mutatingMemberListIDs.insert(listId)
         }
         return true
+    }
+    func addHandlesBulkOnX(_ handles: [String], to listId: String) {
+        guard let idx = lists.firstIndex(where: { $0.id == listId }) else { return }
+        let existing = Set(lists[idx].handles)
+        let newHandles = TopicFollowList.normalize(handles).filter { !existing.contains($0) }
+        guard !newHandles.isEmpty, !mutatingMemberListIDs.contains(listId) else { return }
+        if let xid = lists[idx].xListId, !xid.isEmpty {
+            mutatingMemberListIDs.insert(listId)
+            let req = enqueueXListAction("addMembersBulk", payload: ["listId": xid, "handles": newHandles])
+            pendingBulkAddListByRequestId[req.id] = listId
+        } else {
+            newHandles.forEach { _ = addHandle($0, to: listId) }
+        }
     }
     func removeHandleOnX(_ handle: String, from listId: String) {
         guard let list = lists.first(where: { $0.id == listId }) else { return }
         let normalized = TopicFollowList.normalize(handle)
         let userId = list.memberUserIds[normalized]
         removeHandle(handle, from: listId)
-        if let xid = list.xListId, !xid.isEmpty { _ = enqueueXListAction("removeMember", payload: ["listId": xid, "handle": normalized, "userId": userId ?? ""]) }
+        if let xid = list.xListId, !xid.isEmpty { let req = enqueueXListAction("removeMember", payload: ["listId": xid, "handle": normalized, "userId": userId ?? ""]); pendingRemoveRollback[req.id] = (listId: listId, handle: normalized, userId: userId); mutatingMemberListIDs.insert(listId) }
     }
     func setPinnedOnX(_ pinned: Bool, for listId: String) {
+        guard !pinningListIDs.contains(listId) else { return }
+        let previousPinned = lists.first(where: { $0.id == listId })?.isPinned ?? pinned
         setPinned(pinned, for: listId)
-        if let list = lists.first(where: { $0.id == listId }), let xid = list.xListId, !xid.isEmpty { _ = enqueueXListAction("setPinned", payload: ["listId": xid, "pinned": pinned]) }
+        if let list = lists.first(where: { $0.id == listId }), let xid = list.xListId, !xid.isEmpty { let req = enqueueXListAction("setPinned", payload: ["listId": xid, "pinned": pinned]); pendingPinRollback[req.id] = (listId: listId, previousPinned: previousPinned); pinningListIDs.insert(listId) }
     }
     func deleteListOnX(id: String) {
         if let list = lists.first(where: { $0.id == id }), let xid = list.xListId, !xid.isEmpty { _ = enqueueXListAction("deleteList", payload: ["listId": xid]) }
@@ -632,12 +684,32 @@ final class TopicListsManager: ObservableObject {
         let action = str(body, ["action", "type"]) ?? ""
         let requestId = str(body, ["requestId", "id"]) ?? ""
         let ok = body["ok"] as? Bool ?? true
+        if action == "createList" { createWatchdogTask?.cancel(); createWatchdogTask = nil }
         if action == "fetchLists" || action == "createList" { isSyncingXLists = false }
+        if action == "createList" && (requestId.isEmpty || creatingRequestId == nil || creatingRequestId == requestId) { isCreatingXList = false; creatingXListProgress = ""; creatingRequestId = nil }
         if !ok {
+            if let lid = pendingMembersListByRequestId.removeValue(forKey: requestId) { loadingMembersListIDs.remove(lid) }
+            if let lid = pendingBulkAddListByRequestId.removeValue(forKey: requestId) { mutatingMemberListIDs.remove(lid) }
+            if let xid = str(body, ["listId", "xListId"]), let l = lists.first(where: { $0.xListId == xid }) { loadingMembersListIDs.remove(l.id); mutatingMemberListIDs.remove(l.id) }
             xListsError = str(body, ["error"]) ?? "X Lists sync failed"
+            if action == "setPinned", let rb = pendingPinRollback.removeValue(forKey: requestId) { setPinned(rb.previousPinned, for: rb.listId); pinningListIDs.remove(rb.listId) }
+            if action == "addMember", let rb = pendingAddRollback.removeValue(forKey: requestId), let idx = lists.firstIndex(where: { $0.id == rb.listId }) { lists[idx].handles.removeAll { $0 == rb.handle }; lists[idx].memberUserIds.removeValue(forKey: rb.handle); mutatingMemberListIDs.remove(rb.listId) }
+            if action == "removeMember", let rb = pendingRemoveRollback.removeValue(forKey: requestId), let idx = lists.firstIndex(where: { $0.id == rb.listId }) { if !lists[idx].handles.contains(rb.handle) { lists[idx].handles.append(rb.handle) }; if let uid = rb.userId, !uid.isEmpty { lists[idx].memberUserIds[rb.handle] = uid }; mutatingMemberListIDs.remove(rb.listId) }
+            if action == "addMembersBulk", let xid = str(body, ["listId", "xListId"]), let l = lists.first(where: { $0.xListId == xid }) { mutatingMemberListIDs.remove(l.id) }
             if action == "fetchMembers", let xid = str(body, ["listId", "xListId"]) { if let l = lists.first(where: { $0.xListId == xid }) { loadingMembersListIDs.remove(l.id) } }
             if action == "fetchTimeline" { isLoadingNativeFeed = false }
             return
+        }
+        // Clear spinners via requestId maps (and listId fallback) BEFORE any guard early-return.
+        if action == "fetchMembers", let lid = pendingMembersListByRequestId.removeValue(forKey: requestId) { loadingMembersListIDs.remove(lid) }
+        if action == "addMembersBulk", let lid = pendingBulkAddListByRequestId.removeValue(forKey: requestId) { mutatingMemberListIDs.remove(lid) }
+        if let xid = str(body, ["listId", "xListId"]), let l = lists.first(where: { $0.xListId == xid }) {
+            switch action {
+            case "setPinned": pinningListIDs.remove(l.id)
+            case "addMember", "removeMember", "addMembersBulk": mutatingMemberListIDs.remove(l.id)
+            case "fetchMembers": loadingMembersListIDs.remove(l.id)
+            default: break
+            }
         }
         switch action {
         case "fetchLists":
@@ -709,20 +781,44 @@ final class TopicListsManager: ObservableObject {
             }
             xListsStatus = "Created \"\(name)\" on X"
             let pinned = boolVal(d, ["isPinned", "pinned"], default: boolVal(body, ["pin"], default: false))
+            let pinError = str(body, ["pinError"]) ?? str(d, ["pinError"]) ?? ""
+            let failed = (body["failedHandles"] as? [String]) ?? []
+            var noticeParts: [String] = []
+            if !failed.isEmpty { noticeParts.append("Could not add: \(failed.map { "@\($0)" }.joined(separator: ", "))") }
+            if !pinError.isEmpty { noticeParts.append(pinError) }
+            else if !pinned && creatingRequestedPin { noticeParts.append("Created on X, but X allows max 5 pinned lists \u{2014} unpin one to pin it.") }
+            if !noticeParts.isEmpty { xListsNotice = noticeParts.joined(separator: " ") }
             if pinned { xHomeNeedsRefreshToken += 1 }
         case "addMember":
+            pendingAddRollback.removeValue(forKey: requestId)
             guard let xid = str(body, ["listId", "xListId"]), let idx = lists.firstIndex(where: { $0.xListId == xid }), let h = str(body, ["handle"]) else { return }
             let n = TopicFollowList.normalize(h)
             if let uid = str(body, ["userId", "rest_id", "id"]) { lists[idx].memberUserIds[n] = uid }
             lists[idx].memberCount = max(lists[idx].memberCount, lists[idx].handles.count)
+            mutatingMemberListIDs.remove(lists[idx].id)
             xListsStatus = "Added @\(n) on X"
+        case "addMembersBulk":
+            guard let xid = str(body, ["listId", "xListId"]), let idx = lists.firstIndex(where: { $0.xListId == xid }) else { mutatingMemberListIDs.removeAll(); return }
+            let added: [String] = (body["addedHandles"] as? [String]) ?? []
+            let failed: [String] = (body["failedHandles"] as? [String]) ?? []
+            if let m = body["memberUserIds"] as? [String: String] { lists[idx].memberUserIds.merge(m) { _, new in new } }
+            if !added.isEmpty { lists[idx].handles = TopicFollowList.normalize(lists[idx].handles + added) }
+            lists[idx].memberCount = max(lists[idx].memberCount, lists[idx].handles.count)
+            let listName = lists[idx].name
+            mutatingMemberListIDs.remove(lists[idx].id)
+            xListsStatus = "Added \(added.count) to \(listName) on X"
+            if !failed.isEmpty { xListsNotice = "Some handles failed to add: \(failed.joined(separator: ", "))" }
         case "removeMember":
+            pendingRemoveRollback.removeValue(forKey: requestId)
             guard let xid = str(body, ["listId", "xListId"]), let idx = lists.firstIndex(where: { $0.xListId == xid }), let h = str(body, ["handle"]) else { return }
             let n = TopicFollowList.normalize(h); lists[idx].memberUserIds.removeValue(forKey: n); lists[idx].memberCount = max(0, lists[idx].handles.count)
+            mutatingMemberListIDs.remove(lists[idx].id)
             xListsStatus = "Removed @\(n) from X list"
         case "setPinned":
+            pendingPinRollback.removeValue(forKey: requestId)
             guard let xid = str(body, ["listId", "xListId"]), let idx = lists.firstIndex(where: { $0.xListId == xid }) else { return }
             let p = boolVal(body, ["pinned", "isPinned"], default: false); lists[idx].isPinned = p
+            pinningListIDs.remove(lists[idx].id)
             xListsStatus = p ? "Pinned to X timelines" : "Unpinned from X timelines"; xHomeNeedsRefreshToken += 1
         case "deleteList":
             xListsStatus = "Deleted list from X"; xHomeNeedsRefreshToken += 1

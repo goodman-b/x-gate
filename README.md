@@ -44,11 +44,11 @@ The `Auto` chain falls through in order, using the first engine that can answer:
 - Tap the in-feed **`↓`** button on any video post to save the highest available MP4 to Photos (or the Share Sheet if Photos access is denied) — one tap, no browser, no watermark.
 - `Save Video` is also inside the `PostActionSheet` (via the `⊘` button) for posts where the in-feed button isn't handy.
 
-### Native X Lists Sync, Creation & Timeline Hygiene (`v2.11`)
+### Native X Lists Sync, Creation & Timeline Hygiene (`v2.12`)
 
-- **Real X Lists on your X account** — xtrmntr pulls your existing owned & pinned X Lists directly from X, lets you add/remove members, pin/unpin them natively to X's `[ For you | Following | … ]` timelines, or delete them.
-- **Discover → Create X List & Pin** — search live X by topic and turn high-signal accounts straight into a real private X List on your X account, pinned into X's native timelines in one tap.
-- **Prune (`Lists → Prune`)** audits your existing `Home / Following` feed **or any individual X List** using on-device telemetry & heuristics — surfacing noisy accounts with 1-tap **Mute**, **Unfollow**, **Prune** (removes directly from the real X List on X), **VIP**, or **+ Add to X List**.
+- **Real X Lists on your X account** — clean, scannable `My Lists` view grouped into `Pinned on X (N/5)` and `All X Lists`, with inline search, 1-tap Pin/Unpin (with real X error & 5-pin-limit feedback), bulk `Select` / delete cleanup, and a dedicated List Detail sheet for managing members (`+ Add @handle` / remove) or opening straight on X.
+- **Dedicated `Discover` tab** — search live X by topic, pick accounts with checkboxes, and create a real private X List (or bulk-add into an existing X List of the same name — zero duplicates!) with live progress locking.
+- **Prune (`Lists → Prune`)** audits your existing `Home / Following` feed **or any individual X List** using on-device telemetry & heuristics — grouped into **Noisy** / **Watch** / **Clean** with 1-tap **Mute**, **Unfollow**, **Prune** (removes directly from the real X List on X), **VIP**, or **+ List**.
 
 ### Floating Island Primary Navigation (`v2.10`)
 
