@@ -18,7 +18,7 @@ struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
 
     static func isValidHandle(_ h: String) -> Bool {
         guard (1...15).contains(h.count) else { return false }
-        return h.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+        return h.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
     }
 
     static func normalize(_ handles: [String]) -> [String] {

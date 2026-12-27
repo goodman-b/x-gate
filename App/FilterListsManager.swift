@@ -258,8 +258,22 @@ final class FilterListsManager: ObservableObject {
 
     // MARK: - Fetching
 
+    static func isPublicHTTPSURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        if host == "localhost" || host.hasSuffix(".local") || host == "::1" || host == "[::1]" || host == "0:0:0:0:0:0:0:1" { return false }
+        let parts = host.split(separator: ".")
+        if parts.count == 4, parts.allSatisfy({ Int($0).map { (0...255).contains($0) } ?? false }),
+           let o = parts.compactMap({ Int($0) }), o.count == 4 {
+            if o[0] == 10 || o[0] == 127 || o[0] == 0 { return false }
+            if o[0] == 192 && o[1] == 168 { return false }
+            if o[0] == 169 && o[1] == 254 { return false }
+            if o[0] == 172 && (16...31).contains(o[1]) { return false }
+        }
+        return true
+    }
+
     private func fetchAndParse(_ sub: FilterListSubscription) async -> ParsedFilterList? {
-        guard let url = URL(string: sub.url) else { return nil }
+        guard let url = URL(string: sub.url), Self.isPublicHTTPSURL(url) else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         do {
@@ -329,9 +343,8 @@ final class FilterListsManager: ObservableObject {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { return "Name is required." }
-        guard let parsedURL = URL(string: trimmedURL), let scheme = parsedURL.scheme?.lowercased(),
-              (scheme == "https" || scheme == "http"), parsedURL.host != nil else {
-            return "Enter a valid http(s) URL."
+        guard let parsedURL = URL(string: trimmedURL), Self.isPublicHTTPSURL(parsedURL) else {
+            return "Enter a valid public https URL."
         }
         guard !subscriptions.contains(where: { $0.url == trimmedURL }) else { return "A list with this URL already exists." }
         let sub = FilterListSubscription(id: UUID().uuidString, name: trimmedName, subtitle: "Custom list", url: trimmedURL, kind: kind, isBuiltIn: false, enabled: true, ruleCount: 0, lastUpdated: nil, lastError: nil)

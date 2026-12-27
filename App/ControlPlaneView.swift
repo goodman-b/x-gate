@@ -791,7 +791,7 @@ struct ControlPlaneView: View {
                         .focused($isInputFocused)
                 HStack(spacing: 8) {
                     TextField("@handle (optional)", text: $newListHandle)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
                     Button("+ New List") {
                         let name = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !name.isEmpty else { return }
@@ -887,7 +887,7 @@ struct ControlPlaneView: View {
             }
             HStack(spacing: 8) {
                 TextField("+ @handle", text: Binding(get: { listAddHandles[list.id] ?? "" }, set: { listAddHandles[list.id] = $0 }))
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
                 Button("Add") {
                     if let value = listAddHandles[list.id], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         if topicLists.addHandle(value, to: list.id) {
