@@ -518,6 +518,33 @@ final class TopicListsManager: ObservableObject {
         ), settings: lastSearchSettings ?? FilterSettings())
     }
 
+    private func logXListEvent(action: String, ok: Bool, detail: String) {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+        TelemetryStore.shared.log(TelemetryEvent(
+            ts: formatter.string(from: Date()),
+            device: TelemetryStore.deviceModelIdentifier(),
+            app_version: build.map { "\(version) (\($0))" } ?? version,
+            surface: "x_lists", tweet_id: "", handle: "",
+            is_blue: 0, is_reply: 0, is_repost: 0, has_media: 0,
+            snippet: "", decision: ok ? "x_list_ok" : "x_list_err", engine: "x_lists",
+            score: 0, reason: "\(action): \(detail)", latency_ms: 0
+        ), settings: lastSearchSettings ?? FilterSettings())
+    }
+
+    private static let trackedXListActions: Set<String> = ["fetchLists", "createList", "addMember", "addMembersBulk", "removeMember", "setPinned", "deleteList"]
+
+    private func xListPinError(from body: [String: Any]) -> String {
+        if let pe = str(body, ["pinError"]), !pe.isEmpty { return pe }
+        if let d = body["list"] as? [String: Any], let pe = str(d, ["pinError"]), !pe.isEmpty { return pe }
+        return ""
+    }
+
     private func decodeArray<T: Decodable>(_ type: T.Type, from value: Any?) -> [T] {
         guard let array = value as? [Any], let data = try? JSONSerialization.data(withJSONObject: array) else { return [] }
         return (try? JSONDecoder().decode([T].self, from: data)) ?? []
@@ -698,6 +725,12 @@ final class TopicListsManager: ObservableObject {
             if action == "addMembersBulk", let xid = str(body, ["listId", "xListId"]), let l = lists.first(where: { $0.xListId == xid }) { mutatingMemberListIDs.remove(l.id) }
             if action == "fetchMembers", let xid = str(body, ["listId", "xListId"]) { if let l = lists.first(where: { $0.xListId == xid }) { loadingMembersListIDs.remove(l.id) } }
             if action == "fetchTimeline" { isLoadingNativeFeed = false }
+            if Self.trackedXListActions.contains(action) {
+                var detail = str(body, ["error"]) ?? "X Lists sync failed"
+                let pinError = xListPinError(from: body)
+                if !pinError.isEmpty { detail += " pinError: \(pinError)" }
+                logXListEvent(action: action, ok: false, detail: detail)
+            }
             return
         }
         // Clear spinners via requestId maps (and listId fallback) BEFORE any guard early-return.
@@ -710,6 +743,13 @@ final class TopicListsManager: ObservableObject {
             case "fetchMembers": loadingMembersListIDs.remove(l.id)
             default: break
             }
+        }
+        if Self.trackedXListActions.contains(action) {
+            var detail = str(body, ["name"]) ?? str(body, ["handle"]) ?? str(body, ["listId", "xListId"]) ?? "ok"
+            if action == "fetchLists", let rawLists = body["lists"] as? [[String: Any]] { detail = "\(rawLists.count) lists" }
+            let pinError = xListPinError(from: body)
+            if !pinError.isEmpty { detail += " pinError: \(pinError)" }
+            logXListEvent(action: action, ok: true, detail: detail)
         }
         switch action {
         case "fetchLists":

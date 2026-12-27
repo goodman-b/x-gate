@@ -127,7 +127,7 @@ struct CardSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 12) {
             if let title {
                 HStack(spacing: 8) {
-                    if let icon { Image(systemName: icon).font(.subheadline.bold()).foregroundStyle(.blue) }
+                    if let icon { Image(systemName: icon).font(.subheadline.bold()).foregroundStyle(xListsBlue) }
                     Text(title).font(.headline).foregroundStyle(.white)
                     Spacer(minLength: 4)
                     if let info { FeatureInfoButton(title: title, message: info) }
@@ -137,19 +137,19 @@ struct CardSection<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.11)))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.08), lineWidth: 1))
+        .background(xListsCard, in: RoundedRectangle(cornerRadius: xListsRadius))
+        .overlay(RoundedRectangle(cornerRadius: xListsRadius).stroke(xListsHairline, lineWidth: 0.5))
     }
 }
 
 private struct IconToggle: View {
-    let icon: String; let title: String; let subtitle: String; let tint: Color
+    let icon: String; let title: String; let subtitle: String
     @Binding var isOn: Bool
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).font(.subheadline).foregroundStyle(tint)
+            Image(systemName: icon).font(.subheadline).foregroundStyle(.secondary)
                 .frame(width: 32, height: 32)
-                .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.subheadline).foregroundStyle(.white)
                     .lineLimit(1).minimumScaleFactor(0.85)
@@ -232,7 +232,7 @@ struct ControlPlaneView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .tint(.blue)
+        .tint(xListsBlue)
     }
 
     // MARK: - Live
@@ -273,8 +273,9 @@ struct ControlPlaneView: View {
                 // Hero
                 HStack(spacing: 14) {
                     Image(systemName: settings.enabled ? "shield.checkered" : "pause.circle.fill")
-                        .font(.system(size: 34)).foregroundStyle(settings.enabled ? .green : xgateAmber)
-                        .shadow(color: (settings.enabled ? Color.green : xgateAmber).opacity(0.55), radius: 10)
+                        .font(.system(size: 26)).foregroundStyle(settings.enabled ? .green : xgateAmber)
+                        .frame(width: 44, height: 44)
+                        .background((settings.enabled ? Color.green : xgateAmber).opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(settings.enabled ? "xtrmntr Active" : "Bypassed")
                             .font(.headline).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
@@ -293,8 +294,8 @@ struct ControlPlaneView: View {
                     .accessibilityLabel("Reload feed")
                 }
                 .padding(16)
-                .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.11)))
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.08)))
+                .background(xListsCard, in: RoundedRectangle(cornerRadius: xListsRadius))
+                .overlay(RoundedRectangle(cornerRadius: xListsRadius).stroke(xListsHairline, lineWidth: 0.5))
 
                 // Presets 2x2
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
@@ -302,9 +303,10 @@ struct ControlPlaneView: View {
                         let active = settings.activePreset == info.preset
                         Button { settings.applyPreset(info.preset) } label: {
                             VStack(alignment: .leading, spacing: 8) {
-                                Image(systemName: info.icon).font(.title3).foregroundStyle(info.tint)
+                                Image(systemName: info.icon).font(.title3)
+                                    .foregroundStyle(active ? info.tint : Color.secondary)
                                     .frame(width: 34, height: 34)
-                                    .background(info.tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+                                    .background((active ? info.tint.opacity(0.15) : Color.white.opacity(0.06)), in: RoundedRectangle(cornerRadius: 10))
                                 Text(info.preset.displayName).font(.headline).foregroundStyle(.white)
                                     .lineLimit(1).minimumScaleFactor(0.85)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -314,9 +316,8 @@ struct ControlPlaneView: View {
                             }
                             .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
                             .padding(12)
-                            .background(RoundedRectangle(cornerRadius: 16).fill(active ? info.tint.opacity(0.18) : Color(white: 0.11)))
-                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(active ? info.tint : Color.white.opacity(0.08), lineWidth: active ? 1.5 : 1))
-                            .shadow(color: active ? info.tint.opacity(0.2) : .clear, radius: active ? 9 : 0, y: active ? 3 : 0)
+                            .background(RoundedRectangle(cornerRadius: xListsRadius).fill(active ? info.tint.opacity(0.12) : xListsCard))
+                            .overlay(RoundedRectangle(cornerRadius: xListsRadius).stroke(active ? info.tint.opacity(0.65) : xListsHairline, lineWidth: active ? 1 : 0.5))
                         }
                         .buttonStyle(.plain)
                     }
@@ -335,7 +336,7 @@ struct ControlPlaneView: View {
                         Text("Trackers: \(settings.trackersBlocked) · Lifetime: \(settings.lifetimeTotalBlocked)")
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         Spacer()
-                        Button("Clear", role: .destructive) { settings.clearStats() }.font(.caption.bold())
+                        Button("Clear") { settings.clearStats() }.font(.caption.bold()).foregroundStyle(.secondary)
                     }
                 }
 
@@ -353,17 +354,17 @@ struct ControlPlaneView: View {
                             HStack(spacing: 8) {
                                 ForEach(surfaceMetrics) { surface in
                                     Text("\(surface.label) \(surface.count)")
-                                        .font(.caption2.bold()).foregroundStyle(.blue).monospacedDigit()
+                                        .font(.caption2.bold()).foregroundStyle(xListsBlue).monospacedDigit()
                                         .padding(.horizontal, 9).padding(.vertical, 5)
-                                        .background(Color.blue.opacity(0.13), in: Capsule())
-                                        .overlay(Capsule().stroke(Color.blue.opacity(0.25), lineWidth: 0.5))
+                                        .background(Color.white.opacity(0.08), in: Capsule())
+                                        .overlay(Capsule().stroke(xListsHairline, lineWidth: 0.5))
                                 }
                                 if searchEventCount > 0 {
                                     Text(String(format: "Search slop %.0f%%", telemetry.summary.searchSlopRate * 100))
-                                        .font(.caption2.bold()).foregroundStyle(.purple).monospacedDigit()
+                                        .font(.caption2.bold()).foregroundStyle(.secondary).monospacedDigit()
                                         .padding(.horizontal, 9).padding(.vertical, 5)
-                                        .background(Color.purple.opacity(0.13), in: Capsule())
-                                        .overlay(Capsule().stroke(Color.purple.opacity(0.25), lineWidth: 0.5))
+                                        .background(Color.white.opacity(0.08), in: Capsule())
+                                        .overlay(Capsule().stroke(xListsHairline, lineWidth: 0.5))
                                 }
                             }
                         }
@@ -374,13 +375,13 @@ struct ControlPlaneView: View {
                                 .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.85)
                                 .frame(maxWidth: .infinity, minHeight: 38)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(XListCompactSecondaryButtonStyle())
                         Button { presentShareSheet(telemetry.exportJSONLFile()) } label: {
                             Label("JSONL", systemImage: "doc.text")
                                 .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.85)
                                 .frame(maxWidth: .infinity, minHeight: 38)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(XListCompactSecondaryButtonStyle())
                     }
                     DisclosureGroup("Remote Sync & Options") {
                         VStack(alignment: .leading, spacing: 12) {
@@ -389,13 +390,13 @@ struct ControlPlaneView: View {
                             TextField("Endpoint URL (ClickHouse :8123 or Webhook)", text: $settings.telemetryEndpointURL)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                                 .focused($isInputFocused)
-                                .textFieldStyle(.roundedBorder)
+                                .xListDarkField()
                             TextField("Username (optional)", text: $settings.telemetryUser)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                                 .focused($isInputFocused)
-                                .textFieldStyle(.roundedBorder)
+                                .xListDarkField()
                             SecureField("", text: $settings.telemetrySecret, prompt: Text("Password / Token (Keychain)").foregroundColor(.white.opacity(0.65)))
-                                .textFieldStyle(.roundedBorder).focused($isInputFocused)
+                                .xListDarkField().focused($isInputFocused)
                             Toggle("Auto-Sync Every 15 Events", isOn: $settings.telemetryAutoSync)
                             HStack(spacing: 10) {
                                 Button("Test") {
@@ -407,20 +408,20 @@ struct ControlPlaneView: View {
                                         isTestingSync = false
                                     }
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(XListCompactSecondaryButtonStyle())
                                 .disabled(isTestingSync || telemetry.isSyncing)
                                 Button {
                                     Task { _ = await telemetry.syncNow(settings: settings) }
                                 } label: {
                                     HStack(spacing: 6) {
-                                        if telemetry.isSyncing { ProgressView().scaleEffect(0.7) }
+                                        if telemetry.isSyncing { ProgressView().tint(.white).scaleEffect(0.7) }
                                         Text("Sync Now")
                                     }
-                                    .font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 34)
+                                    .font(.caption.bold())
                                 }
-                                .buttonStyle(.borderedProminent).disabled(isTestingSync || telemetry.isSyncing)
-                                Button("Clear", role: .destructive) { telemetry.clearLocalLog() }
-                                    .buttonStyle(.bordered)
+                                .buttonStyle(XListCompactPrimaryButtonStyle()).disabled(isTestingSync || telemetry.isSyncing)
+                                Button("Clear") { telemetry.clearLocalLog() }
+                                    .buttonStyle(XListCompactSecondaryButtonStyle())
                             }
                             Text(telemetry.lastSyncStatus)
                                 .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
@@ -453,17 +454,21 @@ struct ControlPlaneView: View {
     }
 
     private func kpiTile(_ label: String, _ value: String, _ tint: Color) -> some View {
-        VStack(spacing: 5) {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Circle().fill(tint).frame(width: 6, height: 6)
+                Text(label).font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
             Text(value)
-                .font(.system(size: 18, weight: .bold, design: .monospaced))
+                .font(.system(size: 17, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
                 .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.65)
-            Text(label).font(.caption2.bold()).foregroundStyle(tint)
-                .lineLimit(1).minimumScaleFactor(0.85)
         }
-        .frame(maxWidth: .infinity, minHeight: 64)
-        .padding(.vertical, 10).padding(.horizontal, 2)
-        .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(tint.opacity(0.16)))
+        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+        .padding(.vertical, 9).padding(.horizontal, 8)
+        .background(xListsCardInset, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
     }
 
     private var telemetryAILatencyText: String {
@@ -580,8 +585,8 @@ struct ControlPlaneView: View {
             }
         }
         .padding(12)
-        .background(Color(white: 0.055), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
+        .background(xListsCardInset, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
     }
 
     private func logUserFeedback(action: String, tweetID: String, handle: String, snippet: String,
@@ -625,23 +630,23 @@ struct ControlPlaneView: View {
         ScrollView {
             VStack(spacing: 14) {
                 CardSection(title: "Core Protection", icon: "shield.fill", info: "The master switches that remove ads, clutter, trackers, and tracking link parameters from your timeline.") {
-                    IconToggle(icon: "power", title: "Enabled", subtitle: "Master switch", tint: .green, isOn: $settings.enabled)
-                    IconToggle(icon: "nosign", title: "Strip Ads", subtitle: "Promoted posts", tint: .red, isOn: $settings.stripAds)
-                    IconToggle(icon: "sparkles", title: "Strip Clutter", subtitle: "Prompts & rails", tint: .blue, isOn: $settings.stripClutter)
-                    IconToggle(icon: "dot.radiowaves.left.and.right", title: "Strip Telemetry", subtitle: "Trackers & pings", tint: .teal, isOn: $settings.stripTelemetry)
-                    IconToggle(icon: "link", title: "Clean Links", subtitle: "Remove tracking params", tint: .purple, isOn: $settings.cleanLinks)
+                    IconToggle(icon: "power", title: "Enabled", subtitle: "Master switch", isOn: $settings.enabled)
+                    IconToggle(icon: "nosign", title: "Strip Ads", subtitle: "Promoted posts", isOn: $settings.stripAds)
+                    IconToggle(icon: "sparkles", title: "Strip Clutter", subtitle: "Prompts & rails", isOn: $settings.stripClutter)
+                    IconToggle(icon: "dot.radiowaves.left.and.right", title: "Strip Telemetry", subtitle: "Trackers & pings", isOn: $settings.stripTelemetry)
+                    IconToggle(icon: "link", title: "Clean Links", subtitle: "Remove tracking params", isOn: $settings.cleanLinks)
                 }
                 CardSection(title: "Timeline & Feed UX", icon: "list.bullet", info: "Control what kind of posts appear, including reposts, quotes, replies, and Grok upsells.") {
-                    IconToggle(icon: "person.2", title: "Default to Following", subtitle: "Open Following first", tint: .blue, isOn: $settings.defaultFollowing)
-                    IconToggle(icon: "clock", title: "Chronological Following", subtitle: "Latest first", tint: .blue, isOn: $settings.chronologicalFollowing)
-                    IconToggle(icon: "arrow.2.squarepath", title: "Hide Reposts", subtitle: "Retweets", tint: .orange, isOn: $settings.hideReposts)
-                    IconToggle(icon: "quote.bubble", title: "Hide Quotes", subtitle: "Quote posts", tint: .orange, isOn: $settings.hideQuotes)
-                    IconToggle(icon: "bubble.left", title: "Hide Replies", subtitle: "Reply chains", tint: .orange, isOn: $settings.hideReplies)
-                    IconToggle(icon: "checkmark.seal", title: "Hide Blue-Check Replies", subtitle: "Verified reply spam", tint: .orange, isOn: $settings.hideBlueCheckReplies)
-                    IconToggle(icon: "theatermasks", title: "Hide Parody Accounts", subtitle: "Parody / impersonation", tint: .orange, isOn: $settings.hideParodyAccounts)
-                    IconToggle(icon: "eye.slash", title: "Hide Vanity Metrics", subtitle: "View counts", tint: .gray, isOn: $settings.hideVanityMetrics)
-                    IconToggle(icon: "sparkle", title: "Hide Grok & Premium", subtitle: "Upsells & Grok", tint: .purple, isOn: $settings.hideGrokAndPremium)
-                    IconToggle(icon: "nosign", title: "In-Feed Quick Block (⊘)", subtitle: "Show a subtle block button on timeline posts", tint: .red, isOn: $settings.showInFeedQuickBlock)
+                    IconToggle(icon: "person.2", title: "Default to Following", subtitle: "Open Following first", isOn: $settings.defaultFollowing)
+                    IconToggle(icon: "clock", title: "Chronological Following", subtitle: "Latest first", isOn: $settings.chronologicalFollowing)
+                    IconToggle(icon: "arrow.2.squarepath", title: "Hide Reposts", subtitle: "Retweets", isOn: $settings.hideReposts)
+                    IconToggle(icon: "quote.bubble", title: "Hide Quotes", subtitle: "Quote posts", isOn: $settings.hideQuotes)
+                    IconToggle(icon: "bubble.left", title: "Hide Replies", subtitle: "Reply chains", isOn: $settings.hideReplies)
+                    IconToggle(icon: "checkmark.seal", title: "Hide Blue-Check Replies", subtitle: "Verified reply spam", isOn: $settings.hideBlueCheckReplies)
+                    IconToggle(icon: "theatermasks", title: "Hide Parody Accounts", subtitle: "Parody / impersonation", isOn: $settings.hideParodyAccounts)
+                    IconToggle(icon: "eye.slash", title: "Hide Vanity Metrics", subtitle: "View counts", isOn: $settings.hideVanityMetrics)
+                    IconToggle(icon: "sparkle", title: "Hide Grok & Premium", subtitle: "Upsells & Grok", isOn: $settings.hideGrokAndPremium)
+                    IconToggle(icon: "nosign", title: "In-Feed Quick Block (⊘)", subtitle: "Show a subtle block button on timeline posts", isOn: $settings.showInFeedQuickBlock)
                     HStack(spacing: 8) {
                         Image(systemName: "eye.slash").font(.caption).foregroundStyle(.secondary)
                         Text("Hidden posts: \(settings.hiddenTweetIds.count)")
@@ -653,24 +658,10 @@ struct ControlPlaneView: View {
                     }
                 }
                 CardSection(title: "Video Playback & Downloads", icon: "play.rectangle.fill", info: "Pick the video quality cap and show a download button on video posts. Downloads save the highest MP4 available.") {
-                    HStack(spacing: 8) {
-                        ForEach(VideoQualityPreference.allCases) { pref in
-                            let selected = settings.videoQuality == pref
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                settings.videoQuality = pref
-                            } label: {
-                                Text(pref.shortLabel).font(.caption.bold())
-                                    .foregroundStyle(selected ? .white : .secondary)
-                                    .lineLimit(1).minimumScaleFactor(0.85)
-                                    .frame(maxWidth: .infinity, minHeight: 36)
-                                    .background((selected ? Color.blue : Color.white).opacity(selected ? 0.9 : 0.07), in: Capsule())
-                                    .overlay(Capsule().stroke(selected ? Color.blue : Color.white.opacity(0.1), lineWidth: selected ? 1.2 : 0.7))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    Picker("Video Quality", selection: $settings.videoQuality) {
+                        ForEach(VideoQualityPreference.allCases) { Text($0.shortLabel).tag($0) }
                     }
-                    .animation(.snappy(duration: 0.2), value: settings.videoQuality)
+                    .pickerStyle(.segmented).tint(xListsBlue)
                     Text(settings.videoQuality.detail).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Toggle("In-Feed Download Button (↓)", isOn: $settings.showVideoDownloadButton)
@@ -678,18 +669,20 @@ struct ControlPlaneView: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 CardSection(title: "Heuristic Slop Scorer", icon: "gauge", info: "On-device scoring that flags low-effort engagement bait without any AI model or network call.") {
-                    IconToggle(icon: "wand.and.stars", title: "Heuristic Slop", subtitle: "On-device scoring", tint: .orange, isOn: $settings.heuristicSlopEnabled)
+                    IconToggle(icon: "wand.and.stars", title: "Heuristic Slop", subtitle: "On-device scoring", isOn: $settings.heuristicSlopEnabled)
                     HStack {
                         Text("Threshold").font(.subheadline).foregroundStyle(.white)
                         Spacer()
                         Text("\(Int(settings.heuristicSlopThreshold))").font(.caption.bold()).monospacedDigit()
-                            .padding(.horizontal, 8).padding(.vertical, 4).background(Color.orange.opacity(0.15), in: Capsule()).foregroundStyle(.orange)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.white.opacity(0.08), in: Capsule()).foregroundStyle(.secondary)
                     }
                     Slider(value: $settings.heuristicSlopThreshold, in: 30...95, step: 1)
+                        .tint(xListsBlue)
                     Picker("Action", selection: $settings.slopAction) {
                         ForEach(SlopAction.allCases) { Text($0.displayName).tag($0) }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.segmented).tint(xListsBlue)
                 }
                 CardSection(title: "Structured Mute Rules", icon: "mappin.slash", info: "Mute words, phrases, patterns, or accounts for a set time. Rules apply instantly to the live feed.") {
                     ForEach(settings.mutedRules) { rule in
@@ -701,13 +694,14 @@ struct ControlPlaneView: View {
                             Spacer()
                             Text(rule.expiresAtMs != nil ? "Expiring" : "Forever").font(.caption2.bold())
                                 .padding(.horizontal, 7).padding(.vertical, 3)
-                                .background(Color.blue.opacity(0.15), in: Capsule()).foregroundStyle(.blue)
+                                .background(Color.white.opacity(0.08), in: Capsule()).foregroundStyle(.secondary)
                             Button("Delete", role: .destructive) { settings.removeRule(id: rule.id) }.font(.caption.bold())
                         }
-                        .padding(10).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(10).background(xListsCardInset, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
                     }
                     TextField("Pattern", text: $newPattern)
-                        .textFieldStyle(.roundedBorder)
+                        .xListDarkField()
                         .focused($isInputFocused)
                     Picker("Kind", selection: $newKind) { ForEach(MuteRuleKind.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) } }
                     Picker("Scope", selection: $newScope) { ForEach(MuteRuleScope.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) } }
@@ -719,24 +713,27 @@ struct ControlPlaneView: View {
                         settings.addRule(MuteRule(pattern: trimmed, kind: newKind, scope: newScope, expiresAtMs: expiry, enabled: true))
                         newPattern = ""; showToast("Rule added")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(XListPrimaryButtonStyle())
                     .disabled(newPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 CardSection(title: "VIPs, Keywords & Handles", icon: "person.crop.circle", info: "VIP handles are never filtered. Muted keywords and handles are hidden everywhere in the feed.") {
                     Text("VIP handles (never filtered)").font(.caption).foregroundStyle(.secondary)
                     TextEditor(text: $settings.vipHandlesText).frame(minHeight: 50)
-                        .padding(8).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(8).background(xListsCardInset, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
                     Text("Muted keywords").font(.caption).foregroundStyle(.secondary)
                     TextEditor(text: $settings.mutedKeywordsText).frame(minHeight: 50)
-                        .padding(8).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(8).background(xListsCardInset, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
                     Text("Muted handles").font(.caption).foregroundStyle(.secondary)
                     TextEditor(text: $settings.mutedHandlesText).frame(minHeight: 50)
-                        .padding(8).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(8).background(xListsCardInset, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
                 }
                 CardSection(title: "JSON Export / Import", icon: "doc.text", info: "Back up or restore your filter settings as JSON. API keys stay in the Keychain and are never exported.") {
-                    HStack {
+                    HStack(spacing: 10) {
                         Button("Export to Clipboard") { UIPasteboard.general.string = settings.exportConfigJSON(); showToast("Exported to clipboard") }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(XListCompactSecondaryButtonStyle())
                         Button("Import from Clipboard") {
                             if let text = UIPasteboard.general.string {
                                 let ok = settings.importConfigJSON(text)
@@ -744,7 +741,7 @@ struct ControlPlaneView: View {
                                 showToast(ok ? "Config imported" : "Import failed")
                             } else { importStatus = "Clipboard is empty"; showToast("Clipboard is empty") }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(XListCompactSecondaryButtonStyle())
                     }
                     if !importStatus.isEmpty { Text(importStatus).font(.caption).foregroundStyle(.secondary) }
                 }
@@ -781,7 +778,7 @@ struct ControlPlaneView: View {
                     Text("Prune").tag("Prune")
                     Text("Blocklists").tag("Ad Blocklists")
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.segmented).tint(xListsBlue)
                 if listsSegment == "Follow Lists" {
                     XListsHomeView(topicLists: topicLists, settings: settings, onOpenURL: onOpenURL,
                                    onOpenNativeFeed: { nativeFeedList = $0 },
@@ -844,7 +841,7 @@ struct ControlPlaneView: View {
                     } label: {
                         HStack(spacing: 8) {
                             if listsManager.isRefreshing {
-                                ProgressView().scaleEffect(0.7)
+                                ProgressView().tint(.white).scaleEffect(0.7)
                             } else {
                                 Image(systemName: "arrow.clockwise").font(.subheadline.bold())
                             }
@@ -871,21 +868,19 @@ struct ControlPlaneView: View {
                     }
                     Button { showAddList = true } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(.blue)
+                            Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(.secondary)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Add Custom List URL").font(.subheadline.bold()).foregroundStyle(.white)
                                 Text("Fetch an adblock or X mutes list from an HTTP(S) URL.")
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             }
                             Spacer(minLength: 4)
-                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.blue)
+                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
                         .padding(14)
-                        .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(
-                            Color.blue.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [6, 4])
-                        ))
+                        .background(xListsCardInset, in: RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(xListsHairline, lineWidth: 0.5))
                     }
                     .buttonStyle(.plain)
                 }
@@ -900,16 +895,16 @@ struct ControlPlaneView: View {
                     Text(sub.name).font(.subheadline.bold()).foregroundStyle(.white)
                         .lineLimit(2).minimumScaleFactor(0.85)
                     Text(sub.kind == .adblock ? "Ad & tracker list" : "X mutes & slop list")
-                        .font(.caption2.bold()).foregroundStyle(.blue)
+                        .font(.caption2.bold()).foregroundStyle(.secondary)
                     Text(sub.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 4)
                 Text(xgateRuleCount(sub.ruleCount)).font(.caption2.bold()).monospacedDigit()
                     .fixedSize().padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(Color.blue.opacity(0.14), in: Capsule())
-                    .overlay(Capsule().stroke(Color.blue.opacity(0.25), lineWidth: 0.5))
-                    .foregroundStyle(.blue)
+                    .background(Color.white.opacity(0.08), in: Capsule())
+                    .overlay(Capsule().stroke(xListsHairline, lineWidth: 0.5))
+                    .foregroundStyle(.secondary)
             }
             HStack(spacing: 8) {
                 Circle().fill(status.tint).frame(width: 7, height: 7)
@@ -947,8 +942,8 @@ struct ControlPlaneView: View {
             }
         }
         .padding(12)
-        .background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
+        .background(xListsCardInset, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
     }
 
     // MARK: - AI Brain
@@ -962,17 +957,16 @@ struct ControlPlaneView: View {
     private struct EngineInfo {
         let mode: AIEngineMode
         let icon: String
-        let tint: Color
         let subtitle: String
     }
 
     private var engineInfos: [EngineInfo] {
         [
-            .init(mode: .auto, icon: "wand.and.stars", tint: .blue, subtitle: "Apple Intelligence (On-Device) · Custom Judge/BYO if configured"),
-            .init(mode: .fleetJudge, icon: "server.rack", tint: .teal, subtitle: "Uses your configured custom judge endpoint."),
-            .init(mode: .appleIntelligence, icon: "apple.logo", tint: .blue, subtitle: "On-Device Apple Intelligence · Zero API Keys · 100% Private."),
-            .init(mode: .byoOpenAI, icon: "cpu", tint: .purple, subtitle: "Uses your OpenAI-compatible model and API key."),
-            .init(mode: .off, icon: "gauge", tint: .orange, subtitle: "Keeps only the on-device heuristic scorer."),
+            .init(mode: .auto, icon: "wand.and.stars", subtitle: "Apple Intelligence (On-Device) · Custom Judge/BYO if configured"),
+            .init(mode: .fleetJudge, icon: "server.rack", subtitle: "Uses your configured custom judge endpoint."),
+            .init(mode: .appleIntelligence, icon: "apple.logo", subtitle: "Private on-device classification · no network calls."),
+            .init(mode: .byoOpenAI, icon: "cpu", subtitle: "Uses your OpenAI-compatible model and API key."),
+            .init(mode: .off, icon: "gauge", subtitle: "Keeps only the on-device heuristic scorer."),
         ]
     }
 
@@ -980,10 +974,9 @@ struct ControlPlaneView: View {
         ScrollView {
             VStack(spacing: 14) {
                 CardSection(title: "On-Device Apple Intelligence", icon: "apple.logo", info: "Apple Intelligence runs entirely on your device with no API keys. Use it to judge slop privately and offline.") {
-                    Text("On-Device Apple Intelligence · Zero API Keys · 100% Private")
-                        .font(.subheadline.bold()).foregroundStyle(.white)
-                        .fixedSize(horizontal: false, vertical: true)
                     fullyLocalBadge
+                    Text("Private, offline slop classification with no API keys.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     HStack {
                         Text(slopBrain.appleIntelligenceStatus).font(.caption.bold())
                             .lineLimit(2).minimumScaleFactor(0.85).layoutPriority(1)
@@ -991,21 +984,33 @@ struct ControlPlaneView: View {
                             .background((slopBrain.appleIntelligenceStatus.hasPrefix("Available") ? Color.green : xgateAmber).opacity(0.15), in: Capsule())
                             .foregroundStyle(slopBrain.appleIntelligenceStatus.hasPrefix("Available") ? Color.green : xgateAmber)
                         Spacer()
-                        Button("Refresh") { slopBrain.refreshAppleIntelligenceStatus() }.font(.caption.bold())
+                        Button {
+                            slopBrain.refreshAppleIntelligenceStatus()
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(xListsBlue)
+                                .frame(minWidth: 44, minHeight: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    Picker("Engine", selection: $settings.aiEngine) {
-                        ForEach(AIEngineMode.allCases) { Text($0.displayName).tag($0) }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Sensitivity").font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                            Spacer()
+                            Text("\(Int((settings.aiSlopThreshold * 100).rounded()))%")
+                                .font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        Slider(value: $settings.aiSlopThreshold, in: 0.50...0.95, step: 0.01)
+                            .tint(xListsBlue)
+                            .accessibilityLabel("AI sensitivity threshold")
+                        HStack {
+                            Text("Strict").font(.caption2).foregroundStyle(.tertiary)
+                            Spacer()
+                            Text("Relaxed").font(.caption2).foregroundStyle(.tertiary)
+                        }
                     }
-                    .pickerStyle(.menu)
-                    .accessibilityLabel("AI engine")
-                    HStack {
-                        Text("Sensitivity").font(.subheadline).foregroundStyle(.white)
-                        Spacer()
-                        Text("\(Int((settings.aiSlopThreshold * 100).rounded()))%").font(.caption.bold()).monospacedDigit()
-                            .padding(.horizontal, 8).padding(.vertical, 4).background(Color.purple.opacity(0.15), in: Capsule()).foregroundStyle(.purple)
-                    }
-                    Slider(value: $settings.aiSlopThreshold, in: 0.50...0.95, step: 0.01)
-                    .accessibilityLabel("AI sensitivity threshold")
                 }
                 CardSection(title: "Engine", icon: "brain", info: "Choose how slop is judged: on-device Apple Intelligence, a custom judge, your own model, or heuristics only.") {
                     VStack(spacing: 10) {
@@ -1013,51 +1018,55 @@ struct ControlPlaneView: View {
                             let active = settings.aiEngine == info.mode
                             Button { settings.aiEngine = info.mode } label: {
                                 HStack(spacing: 12) {
-                                    Image(systemName: info.icon).font(.title3).foregroundStyle(info.tint)
+                                    Image(systemName: info.icon).font(.title3)
+                                        .foregroundStyle(active ? xListsBlue : Color.secondary)
                                         .frame(width: 38, height: 38)
-                                        .background(info.tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 11))
+                                        .background((active ? xListsBlue.opacity(0.15) : Color.white.opacity(0.06)), in: RoundedRectangle(cornerRadius: 11))
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(info.mode == .fleetJudge ? "Custom Judge" : info.mode.displayName)
                                             .font(.subheadline.bold()).foregroundStyle(.white)
                                             .lineLimit(2).minimumScaleFactor(0.85)
                                         Text(info.subtitle).font(.caption).foregroundStyle(.secondary)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                            .lineLimit(3).minimumScaleFactor(0.9)
-                                            .frame(maxWidth: .infinity, minHeight: 28, alignment: .topLeading)
+                                            .fixedSize(horizontal: false, vertical: true).lineLimit(3)
                                     }
                                     Spacer(minLength: 4)
                                     Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                                        .font(.title3).foregroundStyle(active ? info.tint : Color.white.opacity(0.25))
+                                        .font(.title3).foregroundStyle(active ? xListsBlue : Color.white.opacity(0.25))
                                 }
-                                .frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
+                                .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
                                 .padding(12)
-                                .background(RoundedRectangle(cornerRadius: 16).fill(active ? info.tint.opacity(0.18) : Color(white: 0.07)))
-                                .overlay(RoundedRectangle(cornerRadius: 16).stroke(active ? info.tint : Color.white.opacity(0.08), lineWidth: active ? 1.5 : 1))
+                                .background(RoundedRectangle(cornerRadius: 14).fill(active ? xListsBlue.opacity(0.14) : xListsCardInset))
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(active ? xListsBlue : xListsHairline, lineWidth: active ? 1 : 0.5))
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                    .accessibilityLabel("AI engine")
                     .animation(.snappy(duration: 0.2), value: settings.aiEngine)
                 }
-                Button {
-                    showAdvancedAI.toggle()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: showAdvancedAI ? "chevron.down" : "chevron.right")
-                            .font(.caption.bold())
-                        Text("Advanced · External AI & APIs")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(.white)
-                        Spacer(minLength: 8)
+                VStack(spacing: 14) {
+                    Button {
+                        showAdvancedAI.toggle()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: showAdvancedAI ? "chevron.down" : "chevron.right")
+                                .font(.caption.bold()).foregroundStyle(.secondary)
+                            Text("Advanced · External AI & APIs")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.white)
+                            Spacer(minLength: 8)
+                        }
+                        .padding(16)
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("advancedAI.disclosure")
-                .accessibilityLabel("Advanced · External AI & APIs")
-                .accessibilityValue(showAdvancedAI ? "expanded" : "collapsed")
-                if showAdvancedAI {
-                    VStack(spacing: 14) {
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("advancedAI.disclosure")
+                    .accessibilityLabel("Advanced · External AI & APIs")
+                    .accessibilityValue(showAdvancedAI ? "expanded" : "collapsed")
+                    .background(xListsCard, in: RoundedRectangle(cornerRadius: xListsRadius))
+                    .overlay(RoundedRectangle(cornerRadius: xListsRadius).stroke(xListsHairline, lineWidth: 0.5))
+                    if showAdvancedAI {
+                        VStack(spacing: 14) {
                 CardSection(title: "Custom Judge", icon: "server.rack", info: "Point xtrmntr at a local or self-hosted judge server, or JEV Cloud, to classify posts with a dedicated model.") {
                     HStack(spacing: 8) {
                         ForEach(JudgeProviderPreset.allCases) { preset in
@@ -1065,22 +1074,22 @@ struct ControlPlaneView: View {
                             Button { settings.applyJudgePreset(preset) } label: {
                                 Text(preset.displayName).font(.caption2.bold()).foregroundStyle(active ? .white : .secondary)
                                     .lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity, minHeight: 36)
-                                    .background((active ? Color.teal : Color.white).opacity(active ? 0.24 : 0.07), in: RoundedRectangle(cornerRadius: 10))
-                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(active ? Color.teal : Color.white.opacity(0.1), lineWidth: active ? 1.2 : 0.7))
+                                    .background((active ? xListsBlue : Color.white).opacity(active ? 0.22 : 0.07), in: RoundedRectangle(cornerRadius: 10))
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(active ? xListsBlue : xListsHairline, lineWidth: active ? 1.2 : 0.5))
                             }.buttonStyle(.plain).accessibilityIdentifier("judgePreset.\(preset.rawValue)")
                         }
                     }
                     .animation(.snappy(duration: 0.2), value: settings.judgeProvider)
                     TextField(settings.judgeProvider.defaultURL.isEmpty ? "http://host:8611/v1/systemone" : settings.judgeProvider.defaultURL, text: $settings.fleetJudgeURL)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().xListDarkField().focused($isInputFocused)
                     TextField(settings.judgeProvider.defaultModel, text: $settings.judgeModel)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
-                    SecureField("API Key (Keychain \u{2014} required for JEV Cloud, optional for local)", text: $settings.judgeAPIKey).textFieldStyle(.roundedBorder).focused($isInputFocused)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().xListDarkField().focused($isInputFocused)
+                    SecureField("API Key (Keychain \u{2014} required for JEV Cloud, optional for local)", text: $settings.judgeAPIKey).xListDarkField().focused($isInputFocused)
                     HStack {
                         Button(testingFleet ? "Testing\u{2026}" : "Test Judge") {
                             testingFleet = true
                             Task { judgeResult = await slopBrain.testFleetJudge(settings: settings); fleetResult = judgeResult; testingFleet = false }
-                        }.buttonStyle(.bordered).disabled(testingFleet)
+                        }.buttonStyle(XListCompactSecondaryButtonStyle()).disabled(testingFleet)
                         if !judgeResult.isEmpty { Text(judgeResult).font(.caption.bold()).monospacedDigit().foregroundStyle(judgeResult.hasPrefix("OK") || judgeResult.hasPrefix("HTTP 2") ? .green : .red) }
                     }
                     Text(settings.isJudgeConfigured ? "Configured: \(settings.effectiveJudgeModel) @ \(settings.effectiveJudgeURL)" : "Not configured \u{2014} Auto falls back to BYO Model, then Heuristic.").font(.caption2).foregroundStyle(.secondary)
@@ -1094,20 +1103,20 @@ struct ControlPlaneView: View {
                                     .font(.caption2.bold()).foregroundStyle(active ? .white : .secondary)
                                     .lineLimit(1).minimumScaleFactor(0.7)
                                     .frame(maxWidth: .infinity, minHeight: 36)
-                                    .background((active ? Color.purple : Color.white).opacity(active ? 0.24 : 0.07), in: RoundedRectangle(cornerRadius: 10))
-                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(active ? Color.purple : Color.white.opacity(0.1), lineWidth: active ? 1.2 : 0.7))
+                                    .background((active ? xListsBlue : Color.white).opacity(active ? 0.22 : 0.07), in: RoundedRectangle(cornerRadius: 10))
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(active ? xListsBlue : xListsHairline, lineWidth: active ? 1.2 : 0.5))
                             }
                             .buttonStyle(.plain)
                         }
                     }
                     .animation(.snappy(duration: 0.2), value: settings.byoProvider)
                     TextField("https://api.openai.com/v1", text: $settings.byoBaseURL)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().xListDarkField()
                         .focused($isInputFocused)
                     TextField("gpt-4.1-mini", text: $settings.byoModel)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().xListDarkField()
                         .focused($isInputFocused)
-                    SecureField("Optional — leave blank for on-device AI", text: $settings.byoAPIKey).textFieldStyle(.roundedBorder).focused($isInputFocused)
+                    SecureField("Optional — leave blank for on-device AI", text: $settings.byoAPIKey).xListDarkField().focused($isInputFocused)
                     HStack {
                         Button(testingBYO ? "Testing…" : "Test BYO") {
                             testingBYO = true
@@ -1116,19 +1125,21 @@ struct ControlPlaneView: View {
                                 testingBYO = false
                             }
                         }
-                        .buttonStyle(.bordered).disabled(testingBYO)
+                        .buttonStyle(XListCompactSecondaryButtonStyle()).disabled(testingBYO)
                         if !byoResult.isEmpty {
                             Text(byoResult).font(.caption.bold()).monospacedDigit()
                                 .foregroundStyle(byoResult.hasPrefix("HTTP 2") ? .green : .red)
                         }
                     }
                 }
-                }
+                        }
+                    }
                 }
                 CardSection(title: "Slop Taste Prompt", icon: "text.quote", info: "Describe what counts as slop for you. The AI judge uses this prompt to tune its decisions.") {
                     TextEditor(text: $settings.aiSlopPrompt).frame(minHeight: 90)
-                        .padding(8).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 10))
-                    Button("Clear AI Cache") { slopBrain.clearCache() }.buttonStyle(.bordered)
+                        .padding(8).background(xListsCardInset, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
+                    Button("Clear AI Cache") { slopBrain.clearCache() }.buttonStyle(XListCompactSecondaryButtonStyle())
                 }
             }
             .padding(16)
@@ -1150,29 +1161,41 @@ struct ControlPlaneView: View {
         ScrollView {
             VStack(spacing: 14) {
                 CardSection(title: "Digest Engine", icon: "sparkles", info: "Curates the posts you have scrolled into themed digests using your selected AI engine.") {
-                    HStack(spacing: 8) {
-                        Text(feedCurator.activeEngineLabel.isEmpty ? "Not run yet" : feedCurator.activeEngineLabel)
-                            .font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(Color.blue.opacity(0.15), in: Capsule()).foregroundStyle(.blue)
-                        Text("Digest curates the Home/Search posts you have scrolled using your selected AI Brain engine.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Circle().fill(feedCurator.activeEngineLabel.isEmpty ? Color.secondary : xListsBlue)
+                                .frame(width: 7, height: 7)
+                            Text(feedCurator.activeEngineLabel.isEmpty ? "Not run yet" : feedCurator.activeEngineLabel)
+                                .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                        }
+                        Text("Digest curates the Home and Search posts you've scrolled using your AI Brain engine.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 CardSection(title: "Topics", icon: "tag", info: "Comma-separated topics for the digest. Curate Feed groups recent posts under these topics.") {
                     TextEditor(text: $settings.curatorTopicsText).frame(minHeight: 60)
-                        .padding(8).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(8).background(xListsCardInset, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
                     Button {
                         Task { await feedCurator.curate(tweets: settings.feedBuffer, settings: settings) }
                     } label: {
-                        HStack { if feedCurator.isCurating { ProgressView().tint(.white) }; Text("Curate Feed (\(settings.feedBuffer.count) posts)") }
-                            .font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity).padding(.vertical, 13)
-                            .background(LinearGradient(colors: [.blue, .purple], startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 14))
+                        HStack(spacing: 8) {
+                            if feedCurator.isCurating { ProgressView().tint(.white) }
+                            Text("Curate Feed (\(settings.feedBuffer.count) posts)")
+                                .lineLimit(1).minimumScaleFactor(0.85)
+                        }
                     }
-                    .disabled(feedCurator.isCurating)
-                    if !feedCurator.statusMessage.isEmpty { Text(feedCurator.statusMessage).font(.caption).foregroundStyle(.secondary) }
+                    .buttonStyle(XListPrimaryButtonStyle())
+                    .disabled(feedCurator.isCurating || settings.feedBuffer.isEmpty)
+                    let statusText = [feedCurator.statusMessage,
+                                      settings.feedBuffer.isEmpty ? "Scroll your feed first to collect posts." : ""]
+                        .filter { !$0.isEmpty }.joined(separator: " ")
+                    if !statusText.isEmpty {
+                        Text(statusText).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
-                ForEach(Array(feedCurator.sections.enumerated()), id: \.element.id) { index, section in
-                    let tint: Color = [.blue, .orange, .green, .purple, .teal][index % 5]
+                ForEach(feedCurator.sections) { section in
                     CardSection(title: section.topic, icon: "newspaper") {
                         ForEach(section.picks) { pick in
                             Button {
@@ -1180,16 +1203,18 @@ struct ControlPlaneView: View {
                                 dismiss()
                             } label: {
                                 HStack(spacing: 12) {
-                                    RoundedRectangle(cornerRadius: 2).fill(tint).frame(width: 4)
+                                    RoundedRectangle(cornerRadius: 1.5).fill(xListsBlue).frame(width: 3)
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text("@\(pick.handle.drop(while: { $0 == "@" }))").font(.caption.bold()).foregroundStyle(.white)
-                                        Text(pick.whyItMatters).font(.subheadline).foregroundStyle(.white).lineLimit(2)
+                                        Text(pick.whyItMatters).font(.subheadline.weight(.medium)).foregroundStyle(.white).lineLimit(2)
                                         if !pick.snippet.isEmpty { Text(pick.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                                     }
                                     Spacer()
                                     Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
                                 }
-                                .padding(10).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12))
+                                .padding(10)
+                                .background(xListsCardInset, in: RoundedRectangle(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1306,9 +1331,8 @@ struct PostActionSheet: View {
                             dismiss()
                         } label: {
                             Label("Save Video (\(post.videoLabel ?? "HD"))", systemImage: "arrow.down.circle.fill")
-                                .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 44)
                         }
-                        .buttonStyle(.borderedProminent).tint(.blue)
+                        .buttonStyle(XListPrimaryButtonStyle())
                     }
 
                     Button {
@@ -1318,20 +1342,19 @@ struct PostActionSheet: View {
                         dismiss()
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "nosign").font(.title2.bold())
+                            Image(systemName: "nosign").font(.title2.bold()).foregroundStyle(.red)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Hide This Post").font(.headline).foregroundStyle(.red)
                                 Text("Remove it from your timeline and future responses")
                                     .font(.caption).foregroundStyle(.red.opacity(0.75)).lineLimit(2)
                             }
                             Spacer(minLength: 8)
-                            Image(systemName: "chevron.right").font(.caption.bold())
+                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
                         }
-                        .foregroundStyle(.red)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(16)
-                        .background(RoundedRectangle(cornerRadius: 16).fill(Color.red.opacity(0.14)))
-                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.red.opacity(0.35), lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: xListsRadius).fill(Color.red.opacity(0.10)))
+                        .overlay(RoundedRectangle(cornerRadius: xListsRadius).stroke(Color.red.opacity(0.22), lineWidth: 0.5))
                     }
                     .buttonStyle(.plain)
 
@@ -1339,18 +1362,16 @@ struct PostActionSheet: View {
                         Picker("Duration", selection: $muteDuration) {
                             ForEach(MuteDuration.allCases) { Text($0.label).tag($0) }
                         }
-                        .pickerStyle(.segmented)
+                        .pickerStyle(.segmented).tint(xListsBlue)
                         Button {
                             logUserFeedback(action: "manual_mute", reason: "manual_mute")
                             settings.muteAuthor(post.handle, expiresInHours: muteDuration.hours)
                             UINotificationFeedbackGenerator().notificationOccurred(.success)
                             dismiss()
                         } label: {
-                            Text("Mute").font(.subheadline.bold())
-                                .frame(maxWidth: .infinity, minHeight: 40)
+                            Text("Mute")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
+                        .buttonStyle(XListDestructiveButtonStyle())
                         .disabled(post.handle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
 
@@ -1364,16 +1385,11 @@ struct PostActionSheet: View {
                                     let muted = isKeywordMuted(candidate)
                                     Button { muteKeyword(candidate) } label: {
                                         HStack(spacing: 4) {
-                                            Text(candidate).lineLimit(1).minimumScaleFactor(0.7)
+                                            Text(candidate).lineLimit(1)
                                             if muted { Image(systemName: "checkmark").font(.caption2.bold()) }
                                         }
-                                        .font(.caption.bold())
-                                        .foregroundStyle(muted ? Color.green : Color.white)
-                                        .padding(.horizontal, 11).padding(.vertical, 7)
-                                        .background((muted ? Color.green : Color.white).opacity(muted ? 0.16 : 0.07), in: Capsule())
-                                        .overlay(Capsule().stroke((muted ? Color.green : Color.white).opacity(muted ? 0.35 : 0.12), lineWidth: 0.7))
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(XListChipButtonStyle(tint: muted ? .green : .gray))
                                     .disabled(muted)
                                 }
                             }
@@ -1384,23 +1400,26 @@ struct PostActionSheet: View {
 
                     CardSection(title: "Train AI Slop Taste", icon: "brain") {
                         Button { settings.appendSlopTasteHint(slopTasteHint) } label: {
-                            Label("Flag similar as Slop", systemImage: "flag.fill")
-                                .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 40)
+                            Label {
+                                Text("Flag similar as Slop")
+                            } icon: {
+                                Image(systemName: "flag.fill").foregroundStyle(.orange)
+                            }
                         }
-                        .buttonStyle(.bordered)
-                        .tint(.orange)
+                        .buttonStyle(XListSecondaryButtonStyle())
                         Button {
                             logUserFeedback(action: "allowed_fp", reason: "manual_allow")
                             settings.allowAuthor(post.handle)
                             UINotificationFeedbackGenerator().notificationOccurred(.success)
                             dismiss()
                         } label: {
-                            Label("Always Allow @\(displayHandle)", systemImage: "checkmark.seal")
-                                .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
-                                .frame(maxWidth: .infinity, minHeight: 40)
+                            Label {
+                                Text("Always Allow @\(displayHandle)").lineLimit(1).minimumScaleFactor(0.8)
+                            } icon: {
+                                Image(systemName: "checkmark.seal").foregroundStyle(.green)
+                            }
                         }
-                        .buttonStyle(.bordered)
-                        .tint(.green)
+                        .buttonStyle(XListSecondaryButtonStyle())
                         .disabled(post.handle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
@@ -1473,25 +1492,30 @@ struct AddCustomListSheet: View {
             ScrollView {
                 VStack(spacing: 14) {
                     CardSection(title: "Add Custom List", icon: "plus.circle") {
-                        TextField("Name", text: $name).textFieldStyle(.roundedBorder)
+                        TextField("Name", text: $name).xListDarkField()
                         TextField("URL (https://…)", text: $url)
-                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().xListDarkField()
                         Picker("Kind", selection: $kind) {
                             ForEach(FilterListKind.allCases) { Text($0.displayName).tag($0) }
                         }
-                        .pickerStyle(.segmented)
+                        .pickerStyle(.segmented).tint(xListsBlue)
                         Text("Adblock: ||domain^, hosts files, twitter-ads.txt. X Mutes: @handle lines or keywords.")
                             .font(.caption).foregroundStyle(.secondary)
                         if !error.isEmpty { Text(error).font(.caption.bold()).foregroundStyle(.red) }
-                        Button(adding ? "Fetching…" : "Add & Fetch") {
+                        Button {
                             adding = true
                             Task {
                                 if let msg = await listsManager.addCustomList(name: name, url: url, kind: kind) {
                                     error = msg; adding = false
                                 } else { dismiss() }
                             }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if adding { ProgressView().tint(.white) }
+                                Text(adding ? "Fetching…" : "Add & Fetch")
+                            }
                         }
-                        .buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
+                        .buttonStyle(XListPrimaryButtonStyle())
                         .disabled(adding || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
@@ -1499,7 +1523,7 @@ struct AddCustomListSheet: View {
                 .padding(.bottom, 76)
             }
             .scrollDismissesKeyboard(.interactively)
-        .background(Color.black)
+            .background(Color.black)
             .navigationTitle("New List")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
@@ -1526,8 +1550,11 @@ struct NativeListTimelineBody: View {
                     Spacer()
                     Button { topicLists.loadTimelineFromX(for: list) } label: {
                         Image(systemName: "arrow.clockwise").font(.subheadline.bold())
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .foregroundStyle(xListsBlue)
                     .accessibilityLabel("Refresh \(list.name)")
                 }
                 if topicLists.isLoadingNativeFeed && tweets.isEmpty {
@@ -1545,10 +1572,17 @@ struct NativeListTimelineBody: View {
                             Text(tweet.displayName).font(.subheadline.bold()).foregroundStyle(.white).lineLimit(1)
                             Text("@\(tweet.handle)").font(.caption).foregroundStyle(.secondary)
                             Spacer()
-                            if !tweet.createdAt.isEmpty { Text(tweet.createdAt).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                            if !tweet.createdAt.isEmpty { Text(formattedCreatedAt(tweet.createdAt)).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                         }
                         Button { if let url = URL(string: tweet.url) { onOpenURL(url) } } label: {
-                            Text(tweet.text).font(.subheadline).foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .leading)
+                            Group {
+                                if tweet.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Text("Media post").font(.subheadline).foregroundStyle(.secondary)
+                                } else {
+                                    Text(tweet.text).font(.subheadline).foregroundStyle(.white)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }.buttonStyle(.plain)
                         HStack(spacing: 14) {
                             if tweet.likes > 0 { Label("\(tweet.likes)", systemImage: "heart").font(.caption2).foregroundStyle(.secondary) }
@@ -1560,11 +1594,14 @@ struct NativeListTimelineBody: View {
                             Spacer()
                             if let videoUrl = tweet.videoUrl, !videoUrl.isEmpty {
                                 Button { Task { await videoDownloader.downloadAndSave(urlString: videoUrl, tweetId: tweet.id, handle: tweet.handle, label: tweet.videoLabel ?? "HD", saveToPhotos: true) } } label: {
-                                    Image(systemName: "arrow.down.circle.fill").font(.title3).foregroundStyle(.blue)
+                                    Image(systemName: "arrow.down.circle.fill").font(.title3).foregroundStyle(xListsBlue)
                                 }.buttonStyle(.plain).accessibilityLabel("Download video").accessibilityIdentifier("downloadVideo.nativeFeed")
                             }
                         }
-                    }.padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
+                    }
+                    .padding(12)
+                    .background(xListsCardInset, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(xListsHairline, lineWidth: 0.5))
                 }
             }.padding(16).padding(.top, topInset)
         }
@@ -1576,6 +1613,29 @@ struct NativeListTimelineBody: View {
         .onChange(of: list.id) { _, newId in
             if topicLists.cachedFeedsByListID[newId]?.isEmpty != false { topicLists.loadTimelineFromX(for: list) }
         }
+    }
+
+    private func formattedCreatedAt(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        var date: Date?
+        if trimmed.allSatisfy(\.isNumber), let num = Double(trimmed), num > 1_000_000_000 {
+            date = Date(timeIntervalSince1970: num > 10_000_000_000 ? num / 1000.0 : num)
+        } else {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "EEE MMM dd HH:mm:ss Z yyyy"
+            date = f.date(from: trimmed) ?? ISO8601DateFormatter().date(from: trimmed)
+        }
+        guard let d = date else { return trimmed }
+        let secs = max(0, Int(Date().timeIntervalSince(d)))
+        if secs < 60 { return "now" }
+        if secs < 3600 { return "\(secs / 60)m" }
+        if secs < 86400 { return "\(secs / 3600)h" }
+        if secs < 86400 * 7 { return "\(secs / 86400)d" }
+        let out = DateFormatter()
+        out.dateFormat = "MMM d"
+        return out.string(from: d)
     }
 }
 

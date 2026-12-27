@@ -60,8 +60,51 @@ private func makeOrganicTweet(
     )
 }
 
+/// Isolates `UserDefaults.standard` per test.
+///
+/// `FilterSettings` and `TopicListsManager` persist via `didSet`/init on
+/// `UserDefaults.standard` (the simulator host app's domain). Snapshot the
+/// app's whole persistent domain in `setUp()` and restore it exactly in
+/// `tearDown()`, so a test run leaves zero leftover keys (e.g. a test's
+/// `aiSlopThreshold = 0`, `example.invalid` URLs, or Draft/Local/NewX
+/// lists) in the live host app. Restoring the domain (rather than only
+/// known keys) also covers keys added by future `FilterSettings` /
+/// `TopicListsManager` / `TelemetryStore` properties.
 @MainActor
-final class TelemetryAndSettingsTests: XCTestCase {
+class BaseIsolatedTestCase: XCTestCase {
+    private var savedPersistentDomain: [String: Any]?
+    private var savedDomainExisted = false
+    private var didCaptureSnapshot = false
+
+    override func setUp() {
+        super.setUp()
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        guard !bundleID.isEmpty else { return }
+        let defaults = UserDefaults.standard
+        savedDomainExisted = defaults.persistentDomain(forName: bundleID) != nil
+        savedPersistentDomain = defaults.persistentDomain(forName: bundleID)
+        didCaptureSnapshot = true
+    }
+
+    override func tearDown() {
+        let defaults = UserDefaults.standard
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        if didCaptureSnapshot && !bundleID.isEmpty {
+            defaults.removePersistentDomain(forName: bundleID)
+            if savedDomainExisted, let saved = savedPersistentDomain {
+                defaults.setPersistentDomain(saved, forName: bundleID)
+            }
+        }
+        defaults.synchronize()
+        savedPersistentDomain = nil
+        savedDomainExisted = false
+        didCaptureSnapshot = false
+        super.tearDown()
+    }
+}
+
+@MainActor
+final class TelemetryAndSettingsTests: BaseIsolatedTestCase {
     private func loggingSettings() -> FilterSettings {
         let settings = FilterSettings()
         settings.telemetryEnabled = true
@@ -267,7 +310,7 @@ final class TelemetryAndSettingsTests: XCTestCase {
 }
 
 @MainActor
-final class AIBrainAndCuratorTests: XCTestCase {
+final class AIBrainAndCuratorTests: BaseIsolatedTestCase {
     private func curatorSettings(engine: AIEngineMode) -> FilterSettings {
         let settings = FilterSettings()
         settings.aiEngine = engine
@@ -374,7 +417,7 @@ final class AIBrainAndCuratorTests: XCTestCase {
 }
 
 @MainActor
-final class TopicListsAndFilterListsTests: XCTestCase {
+final class TopicListsAndFilterListsTests: BaseIsolatedTestCase {
     func testIsValidHandle() {
         XCTAssertTrue(TopicFollowList.isValidHandle("karpathy"))
         XCTAssertTrue(TopicFollowList.isValidHandle("user_123"))
@@ -734,7 +777,7 @@ final class TopicListsAndFilterListsTests: XCTestCase {
 }
 
 @MainActor
-final class VideoDownloaderSecurityTests: XCTestCase {
+final class VideoDownloaderSecurityTests: BaseIsolatedTestCase {
     func testAllowedHostsOnlyVideoTwimg() {
         XCTAssertTrue(VideoDownloader.isAllowedHost("video.twimg.com"))
         XCTAssertTrue(VideoDownloader.isAllowedHost("cdn.video.twimg.com"))

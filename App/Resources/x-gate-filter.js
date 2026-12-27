@@ -4,6 +4,11 @@
   "use strict";
   var DEFAULT_CONFIG = { enabled: true, stripAds: true, stripClutter: true, stripTelemetry: true, cleanLinks: true, defaultFollowing: false, chronologicalFollowing: true, hideReposts: false, hideQuotes: false, hideReplies: false, hideBlueCheckReplies: false, hideBlueCheckSlop: false, hideParodyAccounts: true, hideVanityMetrics: false, hideGrokAndPremium: true, heuristicSlopEnabled: true, heuristicSlopThreshold: 60, slopAction: "collapse", mutedRules: [], mutedKeywords: [], mutedHandles: [], vipHandles: [], extraBlockedURLs: [], extraCosmeticCSS: [], extraMutedHandles: [], extraMutedKeywords: [], hiddenTweetIds: [], showInFeedQuickBlock: true, videoQuality: "highest", showVideoDownloadButton: true, pinnedLists: [], activePinnedListId: null };
   function isObj(v) { return v !== null && typeof v === "object"; }
+  function finiteNum(v) {
+    if (typeof v === "number") return isFinite(v) ? v : null;
+    if (typeof v === "string" && v.trim() !== "") { var n = Number(v); return isFinite(n) ? n : null; }
+    return null;
+  }
   function unwrapTweetResult(obj) {
     var cur = obj;
     while (isObj(cur) && cur.__typename === "TweetWithVisibilityResults" && isObj(cur.tweet)) cur = cur.tweet;
@@ -219,16 +224,47 @@
   }
   function noteTweetText(obj) {
     if (!isObj(obj)) return "";
-    var nt = isObj(obj.note_tweet) ? obj.note_tweet : null;
-    if (!nt && isObj(obj.legacy)) nt = isObj(obj.legacy.note_tweet) ? obj.legacy.note_tweet : null;
-    if (isObj(nt) && isObj(nt.note_tweet_results) && isObj(nt.note_tweet_results.result)) return String(nt.note_tweet_results.result.text || "");
+    var leg = isObj(obj.legacy) ? obj.legacy : null;
+    var nr = isObj(obj.note_tweet_results) ? obj.note_tweet_results : (leg && isObj(leg.note_tweet_results) ? leg.note_tweet_results : null);
+    if (isObj(nr) && isObj(nr.result) && typeof nr.result.text === "string" && nr.result.text) return nr.result.text;
+    var nt = isObj(obj.note_tweet) ? obj.note_tweet : (leg && isObj(leg.note_tweet) ? leg.note_tweet : null);
+    if (!isObj(nt)) return "";
+    if (typeof nt.text === "string" && nt.text) return nt.text;
+    if (isObj(nt.note_tweet_results) && isObj(nt.note_tweet_results.result)) return String(nt.note_tweet_results.result.text || "");
     return "";
+  }
+  function unwrapNestedResult(w) {
+    if (!isObj(w)) return null;
+    var r = isObj(w.result) ? unwrapTweetResult(w.result) : (w.rest_id || w.legacy || w.full_text || w.text ? unwrapTweetResult(w) : null);
+    return isObj(r) ? r : null;
   }
   function quotedResultOf(obj) {
     if (!isObj(obj)) return null;
-    var q = isObj(obj.quoted_status_result) ? obj.quoted_status_result : (isObj(obj.legacy) && isObj(obj.legacy.quoted_status_result) ? obj.legacy.quoted_status_result : null);
-    if (!q) return null;
-    return isObj(q.result) ? q.result : (isObj(q) && (q.rest_id || q.legacy || q.full_text) ? q : null);
+    var leg = isObj(obj.legacy) ? obj.legacy : null;
+    var keys = ["quoted_status_result", "quoted_tweet_results", "nested_quoted_tweet_results"];
+    for (var s = 0; s < 2; s++) {
+      var src = s === 0 ? obj : leg;
+      if (!isObj(src)) continue;
+      for (var i = 0; i < keys.length; i++) {
+        var r = unwrapNestedResult(src[keys[i]]);
+        if (r) return r;
+      }
+    }
+    return null;
+  }
+  function retweetedResultOf(obj) {
+    if (!isObj(obj)) return null;
+    var leg = isObj(obj.legacy) ? obj.legacy : null;
+    var keys = ["retweeted_tweet_results", "retweeted_status_results", "retweeted_status_result"];
+    for (var s = 0; s < 2; s++) {
+      var src = s === 0 ? obj : leg;
+      if (!isObj(src)) continue;
+      for (var i = 0; i < keys.length; i++) {
+        var r = unwrapNestedResult(src[keys[i]]);
+        if (r) return r;
+      }
+    }
+    return null;
   }
   function meaningfulTextLength(text) {
     return String(text == null ? "" : text).replace(/(\s*https:\/\/t\.co\/\S+)+\s*$/, "").trim().length;
@@ -237,20 +273,43 @@
     var t = String(text == null ? "" : text).trim();
     return !!t && /^https:\/\/t\.co\/\S+(\s+https:\/\/t\.co\/\S+)*$/.test(t);
   }
-  function extractTweetText(obj, legacy) {
+  function innerHandleOf(obj) {
+    if (!isObj(obj)) return "";
+    var u = (isObj(obj.core) && isObj(obj.core.user_results) && isObj(obj.core.user_results.result)) ? obj.core.user_results.result : (isObj(obj.user_results) && isObj(obj.user_results.result) ? obj.user_results.result : null);
+    if (!u) return "";
+    return String((isObj(u.core) && u.core.screen_name) || (isObj(u.legacy) && u.legacy.screen_name) || u.screen_name || "");
+  }
+  function extractTweetText(obj, legacy, depth) {
+    var d = depth || 0;
     var leg = isObj(legacy) ? legacy : (isObj(obj) && isObj(obj.legacy) ? obj.legacy : {});
-    var text = String((leg && leg.full_text) || (isObj(obj) && obj.text) || "");
-    if (text && !isOnlyTcoLinks(text)) return text;
+    var det = isObj(obj) && isObj(obj.details) ? obj.details : null;
+    var article = isObj(obj) && isObj(obj.article) && isObj(obj.article.article_results) && isObj(obj.article.article_results.result) ? obj.article.article_results.result : null;
+    var text = String((leg && leg.full_text) || (det && det.full_text) || (obj && obj.full_text) || (obj && obj.text) || (obj && obj.tweet_text) || (isObj(obj && obj.rich_text) && obj.rich_text.text) || (article && (article.title || article.preview_text)) || "");
     var nt = noteTweetText(obj);
-    if (nt && meaningfulTextLength(nt) > 0) return nt;
-    var quoted = quotedResultOf(obj);
-    if (quoted) { var qt = extractTweetText(quoted, isObj(quoted.legacy) ? quoted.legacy : null); if (qt) return qt; }
+    if (nt && (!text || isOnlyTcoLinks(text) || meaningfulTextLength(nt) > meaningfulTextLength(text))) text = nt;
+    if ((!text || isOnlyTcoLinks(text) || (/^RT @/.test(text) && /…$/.test(text))) && d <= 2) {
+      var rt = retweetedResultOf(obj);
+      if (rt) {
+        var inner = extractTweetText(rt, isObj(rt.legacy) ? rt.legacy : null, d + 1);
+        if (inner) {
+          var rtPrefix = /^(RT @[^\s:]+:\s*)/.exec(text);
+          var prefix = rtPrefix ? rtPrefix[1] : (innerHandleOf(rt) ? "RT @" + innerHandleOf(rt) + ": " : "");
+          text = prefix + inner;
+        }
+      }
+    }
+    if ((!text || isOnlyTcoLinks(text)) && d <= 2) {
+      var quoted = quotedResultOf(obj);
+      if (quoted) { var qt = extractTweetText(quoted, isObj(quoted.legacy) ? quoted.legacy : null, d + 1); if (qt) return qt; }
+    }
     return text;
   }
   function extractTweet(e) {
     var r = unwrapTweetResult(findTweetResult(e, 0));
     if (!r) return null;
     var legacy = isObj(r.legacy) ? r.legacy : {};
+    var counts = isObj(r.counts) ? r.counts : {};
+    var det = isObj(r.details) ? r.details : {};
     var text = extractTweetText(r, legacy);
     var user = null;
     if (isObj(r.core) && isObj(r.core.user_results) && isObj(r.core.user_results.result)) user = r.core.user_results.result;
@@ -258,14 +317,18 @@
     var pu = parseUser(user);
     var handle = pu.handle, displayName = pu.name, bio = pu.bio;
     var isBlue = r.is_blue_verified === true || pu.verified || (isObj(r.core) && r.core.is_blue_verified === true);
-    var isRetweet = legacy.retweeted_status_result != null || r.retweeted_status_result != null || /^RT @/.test(text);
+    var isRetweet = legacy.retweeted_status_result != null || r.retweeted_status_result != null || legacy.retweeted_status_results != null || r.retweeted_status_results != null || r.retweeted_tweet_results != null || legacy.retweeted_tweet_results != null || /^RT @/.test(text);
     var isReply = legacy.in_reply_to_status_id_str != null || legacy.in_reply_to_status_id != null || r.in_reply_to_status_id_str != null;
-    var isQuote = legacy.quoted_status_result != null || r.quoted_status_result != null || legacy.quoted_status_id_str != null || r.quoted_status_id_str != null;
+    var isQuote = legacy.quoted_status_result != null || r.quoted_status_result != null || legacy.quoted_status_id_str != null || r.quoted_status_id_str != null || r.quoted_tweet_results != null || legacy.quoted_tweet_results != null;
     var hasMedia = !!(isObj(legacy.extended_entities) && legacy.extended_entities.media && legacy.extended_entities.media.length) || !!(isObj(legacy.entities) && legacy.entities.media && legacy.entities.media.length) || !!(isObj(r.media) && r.media.length);
     var labels = []; if (user) collectLabels(user, labels, 0); collectLabels(r, labels, 0);
     var id = String(r.rest_id || legacy.id_str || r.id_str || "");
-    var views = 0; if (isObj(r.views) && typeof r.views.count === "number") views = r.views.count; else if (typeof legacy.view_count === "number") views = legacy.view_count;
-    return { text: text, handle: handle, displayName: displayName, bio: bio, followers: pu.followers, avatar: pu.avatar, verified: pu.verified, labels: labels, isRetweet: isRetweet, isQuote: isQuote, isReply: isReply, isBlueVerified: !!isBlue, isBlue: !!isBlue, result: r, id: id, hasMedia: !!hasMedia, hasCommunityNote: hasCommunityNoteIn(r, 0), likes: typeof legacy.favorite_count === "number" ? legacy.favorite_count : 0, retweets: typeof legacy.retweet_count === "number" ? legacy.retweet_count : 0, views: views, createdAt: String(legacy.created_at || r.created_at || "") };
+    var rawViews = isObj(r.views) && r.views.count != null ? r.views.count : (r.view_count != null ? r.view_count : legacy.view_count);
+    var numViews = Number(rawViews);
+    var views = isFinite(numViews) && numViews > 0 ? numViews : 0;
+    var likes = finiteNum(legacy.favorite_count) ?? finiteNum(counts.favorite_count) ?? finiteNum(r.favorite_count);
+    var retweets = finiteNum(legacy.retweet_count) ?? finiteNum(counts.retweet_count) ?? finiteNum(r.retweet_count);
+    return { text: text, handle: handle, displayName: displayName, bio: bio, followers: pu.followers, avatar: pu.avatar, verified: pu.verified, labels: labels, isRetweet: isRetweet, isQuote: isQuote, isReply: isReply, isBlueVerified: !!isBlue, isBlue: !!isBlue, result: r, id: id, hasMedia: !!hasMedia, hasCommunityNote: hasCommunityNoteIn(r, 0), likes: likes || 0, retweets: retweets || 0, views: views, createdAt: String(legacy.created_at || r.created_at || (det.created_at_ms != null ? String(det.created_at_ms) : "")) };
   }
   function isParody(t) {
     var hay = [t.bio || "", t.displayName || ""].concat(t.labels || []).join(" ");
@@ -517,6 +580,8 @@
     sources.forEach(function (src) {
       if (!isObj(src)) return;
       if (src.retweeted_status_result) recurse(src.retweeted_status_result, "rt");
+      if (src.retweeted_status_results) recurse(src.retweeted_status_results, "rt2");
+      if (src.retweeted_tweet_results) recurse(src.retweeted_tweet_results, "rt3");
       if (src.quoted_status_result) recurse(src.quoted_status_result, "quoted");
       if (src.quoted_tweet_results) recurse(src.quoted_tweet_results, "quoted2");
       if (src.nested_quoted_tweet_results) recurse(src.nested_quoted_tweet_results, "nested");
@@ -612,8 +677,8 @@
     });
     tweets.sort(function (a, b) {
       var ta = extractTweet(a), tb = extractTweet(b);
-      var da = ta && ta.createdAt ? Date.parse(ta.createdAt) : 0, db = tb && tb.createdAt ? Date.parse(tb.createdAt) : 0;
-      return (isNaN(db) ? 0 : db) - (isNaN(da) ? 0 : da);
+      var pa = function (s) { if (!s) return 0; if (/^\d{10,16}$/.test(s)) return Number(s); var d = Date.parse(s); return isNaN(d) ? 0 : d; };
+      return pa(tb && tb.createdAt) - pa(ta && ta.createdAt);
     });
     return top.concat(tweets, others, bottom);
   }
@@ -1168,12 +1233,15 @@
         if (!label && t.getAttribute) label = String(t.getAttribute("aria-label") || "").trim().toLowerCase();
         if (label) nativeTabNames[label] = true;
       });
+      var seenTabNames = {};
       pinnedLists.forEach(function (item) {
         if (!item || item.id == null) return;
         var id = String(item.id), name = String(item.name || "");
+        var normName = String(name || "").trim().toLowerCase();
         var existing = null;
         Array.prototype.forEach.call(tablist.querySelectorAll('[data-xgate-pinned-tab]') || [], function (b) { if (b && b.getAttribute && b.getAttribute("data-xgate-pinned-tab") === id) existing = b; });
-        if (nativeTabNames[String(name || "").trim().toLowerCase()]) { if (existing && existing.remove) existing.remove(); return; }
+        if (nativeTabNames[normName] || (normName && seenTabNames[normName])) { if (existing && existing.remove) existing.remove(); return; }
+        if (normName) seenTabNames[normName] = true;
         var btn = existing;
         if (!btn) {
           btn = document.createElement("button");

@@ -4,27 +4,10 @@ import SwiftUI
 
 let xListsBlue = Color(red: 0.11, green: 0.61, blue: 0.94)
 let xListsAmber = Color(red: 1.0, green: 0.65, blue: 0.0)
-let xListsCard = Color(white: 0.09)
+let xListsCard = Color(white: 0.11)
+let xListsCardInset = Color.white.opacity(0.05)
 let xListsHairline = Color.white.opacity(0.08)
-
-private let xListTints: [Color] = [
-    Color(red: 0.11, green: 0.61, blue: 0.94),
-    Color(red: 0.13, green: 0.77, blue: 0.77),
-    Color(red: 0.35, green: 0.40, blue: 0.95),
-    Color(red: 0.62, green: 0.40, blue: 0.90),
-    Color(red: 0.95, green: 0.55, blue: 0.20),
-    Color(red: 0.20, green: 0.75, blue: 0.40),
-]
-
-private let xListBulletIcons = ["list.bullet", "bookmark", "star", "tag", "mappin", "heart"]
-
-func xListTint(for name: String) -> Color {
-    xListTints[abs(name.hashValue) % xListTints.count]
-}
-
-func xListBullet(for name: String) -> String {
-    xListBulletIcons[abs(name.hashValue) % xListBulletIcons.count]
-}
+let xListsRadius: CGFloat = 16
 
 func xListSectionLabel(_ text: String) -> some View {
     Text(text)
@@ -37,49 +20,121 @@ func xListSectionLabel(_ text: String) -> some View {
 // MARK: - Button styles (never .bordered / .borderedProminent for stacked actions)
 
 struct XListPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(.white)
+            .tint(.white) // makes every nested ProgressView white
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(
                 LinearGradient(colors: [Color(red: 0.13, green: 0.66, blue: 0.97), xListsBlue],
                                startPoint: .top, endPoint: .bottom),
                 in: RoundedRectangle(cornerRadius: 12)
             )
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .opacity(!isEnabled ? 0.40 : (configuration.isPressed ? 0.85 : 1))
+            .scaleEffect(isEnabled && configuration.isPressed ? 0.98 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+struct XListDestructiveButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .tint(.white)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color(red: 0.88, green: 0.25, blue: 0.25),
+                        in: RoundedRectangle(cornerRadius: 12))
+            .opacity(!isEnabled ? 0.40 : (configuration.isPressed ? 0.85 : 1))
+            .scaleEffect(isEnabled && configuration.isPressed ? 0.98 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
 struct XListSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(.white)
+            .tint(.white)
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.14), lineWidth: 0.5))
-            .opacity(configuration.isPressed ? 0.8 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
+            .opacity(!isEnabled ? 0.40 : (configuration.isPressed ? 0.80 : 1))
+            .scaleEffect(isEnabled && configuration.isPressed ? 0.98 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// Inline buttons (Discover CTA, Add, Test, JSON export…) — no full-width expansion.
+struct XListCompactPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white).tint(.white)
+            .frame(minHeight: 38)
+            .padding(.horizontal, 14)
+            .background(xListsBlue, in: RoundedRectangle(cornerRadius: 11))
+            .opacity(!isEnabled ? 0.40 : (configuration.isPressed ? 0.85 : 1))
+            .scaleEffect(isEnabled && configuration.isPressed ? 0.98 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+struct XListCompactSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white).tint(.white)
+            .frame(minHeight: 38)
+            .padding(.horizontal, 14)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(xListsHairline, lineWidth: 0.5))
+            .opacity(!isEnabled ? 0.40 : (configuration.isPressed ? 0.80 : 1))
     }
 }
 
 struct XListChipButtonStyle: ButtonStyle {
     let tint: Color
+    @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(tint == .gray ? Color.white.opacity(0.85) : .white)
             .padding(.horizontal, 12)
-            .frame(minHeight: 34)
-            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(tint.opacity(0.28), lineWidth: 0.5))
-            .opacity(configuration.isPressed ? 0.75 : 1)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .frame(minHeight: 32)
+            .background((tint == .gray ? Color.white : tint).opacity(0.10),
+                        in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .stroke(tint == .gray ? xListsHairline : tint.opacity(0.28), lineWidth: 0.5))
+            .opacity(!isEnabled ? 0.40 : (configuration.isPressed ? 0.75 : 1))
+            .scaleEffect(isEnabled && configuration.isPressed ? 0.97 : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+struct XListDarkFieldModifier: ViewModifier {
+    var minHeight: CGFloat = 44
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(.white)
+            .tint(xListsBlue)
+            .padding(.horizontal, 12)
+            .frame(minHeight: minHeight)
+            .background(xListsCardInset, in: RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(xListsHairline, lineWidth: 0.5))
+    }
+}
+
+extension View {
+    func xListDarkField(minHeight: CGFloat = 44) -> some View {
+        modifier(XListDarkFieldModifier(minHeight: minHeight))
     }
 }
 
@@ -113,15 +168,6 @@ struct XListsBanner: View {
     }
 }
 
-private struct XListsStatusBanner: View {
-    let topicLists: TopicListsManager
-    var body: some View {
-        if let status = topicLists.xListsStatus, !status.isEmpty, topicLists.xListsError == nil, topicLists.xListsNotice == nil {
-            Text(status).font(.caption).foregroundStyle(.green)
-        }
-    }
-}
-
 // MARK: - 1. XListsHomeView
 
 struct XListsHomeView: View {
@@ -145,17 +191,27 @@ struct XListsHomeView: View {
         let pinned = filtered(topicLists.pinnedXLists)
         let unpinned = filtered(topicLists.unpinnedXLists)
         let drafts = filtered(topicLists.localDraftLists)
+        let visibleListCount = pinned.count + unpinned.count + drafts.count
         return VStack(alignment: .leading, spacing: 14) {
             topBar
             XListsBanner(topicLists: topicLists)
-            XListsStatusBanner(topicLists: topicLists)
             if topicLists.lists.count > 5 { filterBar }
-            if isSelecting && !selectedForDelete.isEmpty {
-                Button("Delete Selected (\(selectedForDelete.count))") { confirmBulkDelete = true }
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
-                    .buttonStyle(.plain)
+            if isSelecting {
+                HStack(spacing: 10) {
+                    Button(selectedForDelete.count == visibleListCount ? "Deselect All" : "Select All") {
+                        if selectedForDelete.count == visibleListCount {
+                            selectedForDelete = []
+                        } else {
+                            selectedForDelete = Set((pinned + unpinned + drafts).map(\.id))
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(xListsBlue)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+
+                    Button("Delete Selected (\(selectedForDelete.count))") { confirmBulkDelete = true }
+                        .buttonStyle(XListDestructiveButtonStyle())
+                        .disabled(selectedForDelete.isEmpty)
+                }
             }
             if topicLists.lists.isEmpty {
                 emptyState
@@ -229,38 +285,53 @@ struct XListsHomeView: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text("\(topicLists.lists.count) Lists").font(.headline.bold()).foregroundStyle(.white)
-                    if topicLists.isSyncingXLists { ProgressView().scaleEffect(0.7) }
+                    if topicLists.isSyncingXLists { ProgressView().tint(xListsBlue).scaleEffect(0.7) }
                 }
-                Text("· \(topicLists.pinnedXLists.count)/5 pinned").font(.caption).foregroundStyle(.secondary)
+                Text("\(topicLists.pinnedXLists.count) of 5 pinned on X\(topicLists.lastXListsSyncAt != nil ? " · Synced" : "")").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if topicLists.lists.count > 1 {
+            if isSelecting {
                 Button {
-                    isSelecting.toggle()
-                    if !isSelecting { selectedForDelete = [] }
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        isSelecting = false
+                        selectedForDelete = []
+                    }
                 } label: {
-                    Text(isSelecting ? "Cancel" : "Select").font(.caption.weight(.semibold)).foregroundStyle(xListsBlue)
+                    Text("Cancel").font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
                         .frame(minWidth: 44, minHeight: 36).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+            } else {
+                if topicLists.lists.count > 1 {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) { isSelecting = true }
+                    } label: {
+                        Text("Select").font(.subheadline.weight(.semibold))
+                            .foregroundStyle(xListsBlue)
+                            .frame(minWidth: 44, minHeight: 36).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button { topicLists.syncFromX() } label: {
+                    Image(systemName: "arrow.clockwise").font(.subheadline.bold()).foregroundStyle(.white)
+                        .frame(width: 34, height: 34).background(Color.white.opacity(0.08), in: Circle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(topicLists.isSyncingXLists)
+                .accessibilityIdentifier("syncXListsButton")
+                .accessibilityLabel("Sync from X")
+                Button { showNewList = true } label: {
+                    Label("New", systemImage: "plus")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 12).frame(height: 36)
+                }
+                .buttonStyle(.plain)
+                .background(xListsBlue, in: RoundedRectangle(cornerRadius: 11))
+                .accessibilityIdentifier("newXListButton")
+                .accessibilityLabel("New X List")
             }
-            Button { topicLists.syncFromX() } label: {
-                Image(systemName: "arrow.clockwise").font(.subheadline.bold()).foregroundStyle(.white)
-                    .frame(width: 34, height: 34).background(Color.white.opacity(0.08), in: Circle())
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(topicLists.isSyncingXLists)
-            .accessibilityIdentifier("syncXListsButton")
-            .accessibilityLabel("Sync from X")
-            Button { showNewList = true } label: {
-                Text("+ New").font(.caption.weight(.semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 12).frame(height: 34)
-                    .background(xListsBlue, in: RoundedRectangle(cornerRadius: 10)).contentShape(RoundedRectangle(cornerRadius: 10))
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("newXListButton")
-            .accessibilityLabel("New X List")
         }
     }
 
@@ -277,9 +348,7 @@ struct XListsHomeView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 12).frame(height: 38)
-        .background(xListsCard, in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).stroke(xListsHairline, lineWidth: 0.5))
+        .xListDarkField(minHeight: 38)
         .accessibilityIdentifier("filterListsField")
     }
 
@@ -317,44 +386,47 @@ struct XListsHomeView: View {
                     .font(.title3).foregroundStyle(selectedForDelete.contains(list.id) ? xListsBlue : .secondary)
                     .frame(width: 36, height: 36)
             } else {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: xListBullet(for: list.name)).font(.subheadline.bold())
-                    .foregroundStyle(xListTint(for: list.name))
+                Image(systemName: isDraft ? "doc.text" : "list.bullet")
+                    .font(.subheadline)
+                    .foregroundStyle(isDraft ? .tertiary : .secondary)
                     .frame(width: 36, height: 36)
-                    .background(xListTint(for: list.name).opacity(0.15), in: RoundedRectangle(cornerRadius: 9))
-                if list.isPrivate {
-                    Image(systemName: "lock.fill").font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(2).background(Color.black.opacity(0.75), in: Circle())
-                        .offset(x: 2, y: 2)
-                }
-            }
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(list.name).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
                 HStack(spacing: 4) {
                     Text(rowSubtitle(list)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    if noisy { Text("· Prune").font(.caption.weight(.semibold)).foregroundStyle(.red) }
+                    if noisy { Text("· Prune").font(.caption.weight(.semibold)).foregroundStyle(.red.opacity(0.85)) }
                 }
             }
             Spacer(minLength: 4)
             if !isSelecting {
+            let effectivePinned = list.isSyncedToX && list.isPinned
             if isDraft {
                 Button("Save to X") { topicLists.pushLocalListToX(list) }
-                    .buttonStyle(XListChipButtonStyle(tint: xListsBlue))
-            }
-            Button { topicLists.setPinnedOnX(!list.isPinned, for: list.id) } label: {
-                if topicLists.pinningListIDs.contains(list.id) {
-                    ProgressView().scaleEffect(0.7).frame(width: 34, height: 34).frame(width: 44, height: 44).contentShape(Rectangle())
-                } else {
-                    Image(systemName: list.isPinned ? "pin.fill" : "pin").font(.subheadline)
-                        .foregroundStyle(list.isPinned ? xListsAmber : .secondary)
-                        .frame(width: 34, height: 34).frame(width: 44, height: 44).contentShape(Rectangle())
+                    .font(.caption.weight(.semibold)).foregroundStyle(xListsBlue)
+                    .padding(.horizontal, 8).frame(height: 28)
+                    .background(xListsBlue.opacity(0.10), in: Capsule())
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+            } else {
+                Button { topicLists.setPinnedOnX(!list.isPinned, for: list.id) } label: {
+                    Group {
+                        if topicLists.pinningListIDs.contains(list.id) {
+                            ProgressView().tint(.white).scaleEffect(0.7)
+                        } else {
+                            Image(systemName: effectivePinned ? "pin.fill" : "pin")
+                                .font(.subheadline)
+                                .foregroundStyle(effectivePinned ? xListsAmber : Color.white.opacity(0.28))
+                        }
+                    }
+                    .frame(width: 34, height: 34).frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("pinListButton")
+                .accessibilityLabel(list.isPinned ? "Unpin \(list.name)" : "Pin \(list.name)")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("pinListButton")
-            .accessibilityLabel(list.isPinned ? "Unpin \(list.name)" : "Pin \(list.name)")
             Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
             }
         }
@@ -367,6 +439,9 @@ struct XListsHomeView: View {
         .contextMenu {
             if let url = topicLists.liveFeedURL(for: list) ?? list.xListURL {
                 Button("Open on X") { onOpenURL(url); onDismissControlPlane() }
+            }
+            if isDraft {
+                Button("Save to X") { topicLists.pushLocalListToX(list) }
             }
             Button(list.isPinned ? "Unpin from X" : "Pin on X") {
                 topicLists.setPinnedOnX(!list.isPinned, for: list.id)
@@ -480,9 +555,9 @@ struct XListDetailSheet: View {
             HStack(spacing: 8) {
                 Text("\(list.displayMemberCount) members").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                 Text(list.isPrivate ? "Private" : "Public").font(.caption2.weight(.semibold))
-                    .foregroundStyle(list.isPrivate ? xListsAmber : .green)
+                    .foregroundStyle(list.isPrivate ? Color.secondary : .green)
                     .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background((list.isPrivate ? xListsAmber : .green).opacity(0.15), in: Capsule())
+                    .background(list.isPrivate ? Color.white.opacity(0.08) : Color.green.opacity(0.15), in: Capsule())
                 if !list.ownerHandle.isEmpty {
                     Text("@\(list.ownerHandle)").font(.caption).foregroundStyle(.secondary)
                 }
@@ -492,12 +567,12 @@ struct XListDetailSheet: View {
             HStack(spacing: 10) {
                 Label("Pin to X Home Tabs", systemImage: list.isPinned ? "pin.fill" : "pin")
                     .font(.subheadline).foregroundStyle(.white)
-                if topicLists.pinningListIDs.contains(list.id) { ProgressView().scaleEffect(0.7) }
+                if topicLists.pinningListIDs.contains(list.id) { ProgressView().tint(.white).scaleEffect(0.7) }
                 Spacer()
                 Toggle("", isOn: Binding(
                     get: { list.isPinned },
                     set: { topicLists.setPinnedOnX($0, for: list.id) }))
-                    .labelsHidden().tint(xListsAmber)
+                    .labelsHidden().tint(.green)
             }
             if !list.isPinned && topicLists.pinnedXLists.count >= 5 {
                 Text("5/5 pinned on X — unpin another list first.")
@@ -538,22 +613,19 @@ struct XListDetailSheet: View {
             HStack(spacing: 8) {
                 TextField("+ @handle", text: $newHandle)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12).frame(height: 40)
-                    .background(xListsCard, in: RoundedRectangle(cornerRadius: 11))
-                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(xListsHairline, lineWidth: 0.5))
+                    .xListDarkField()
                     .focused($addFieldFocused)
                     .submitLabel(.done)
                     .onSubmit { submitAdd(for: list) }
                 Button { submitAdd(for: list) } label: {
                     if topicLists.mutatingMemberListIDs.contains(list.id) {
-                        ProgressView().scaleEffect(0.7).frame(width: 52, height: 40)
+                        ProgressView().tint(.white).scaleEffect(0.7).frame(width: 52, height: 40)
                     } else {
-                        Text("Add").font(.subheadline.weight(.semibold)).foregroundStyle(.white).frame(width: 52, height: 40)
+                        Text("Add").frame(width: 52, height: 40)
                     }
                 }
-                .background(xListsBlue, in: RoundedRectangle(cornerRadius: 11))
-                .buttonStyle(.plain)
+                .buttonStyle(XListCompactPrimaryButtonStyle())
+                .disabled(newHandle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if let addNote {
                 Text(addNote).font(.caption).foregroundStyle(xListsAmber)
@@ -610,7 +682,7 @@ struct XListDetailSheet: View {
             Button {
                 topicLists.removeHandleOnX(handle, from: list.id)
             } label: {
-                Image(systemName: "minus.circle.fill").font(.subheadline).foregroundStyle(.red.opacity(0.75))
+                Image(systemName: "minus.circle").font(.subheadline).foregroundStyle(.secondary)
                     .frame(width: 32, height: 32).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -654,15 +726,15 @@ struct NewXListSheet: View {
                         if !handlesText.isEmpty {
                             Text(parsedHandles.isEmpty ? "No valid @handles yet" : "\(parsedHandles.count) valid @handle\(parsedHandles.count == 1 ? "" : "s")")
                                 .font(.caption).foregroundStyle(parsedHandles.isEmpty ? xListsAmber : .secondary)
-                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
                         }
                         Rectangle().fill(xListsHairline).frame(height: 0.5).padding(.leading, 12)
                         fieldRow {
-                            Toggle("Private list", isOn: $isPrivate).tint(xListsBlue)
+                            Toggle("Private list", isOn: $isPrivate).tint(.green)
                         }
                         Rectangle().fill(xListsHairline).frame(height: 0.5).padding(.leading, 12)
                         fieldRow {
-                            Toggle("Pin to X Home tabs", isOn: $pinToX).tint(xListsAmber)
+                            Toggle("Pin to X Home tabs", isOn: $pinToX).tint(.green)
                         }
                     }
                     .background(xListsCard, in: RoundedRectangle(cornerRadius: 16))
@@ -678,8 +750,9 @@ struct NewXListSheet: View {
                     } label: {
                         if topicLists.isCreatingXList {
                             HStack(spacing: 8) {
-                                ProgressView().scaleEffect(0.8)
+                                ProgressView().tint(.white).scaleEffect(0.8)
                                 Text(topicLists.creatingXListProgress.isEmpty ? "Creating on X…" : topicLists.creatingXListProgress)
+                                    .lineLimit(1).minimumScaleFactor(0.85)
                             }
                         } else {
                             Text("Create on X")
@@ -725,28 +798,32 @@ struct XListsDiscoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(spacing: 10) {
-                TextField("Topic (e.g. local LLMs, RDNA R9700, SwiftUI)", text: $topicLists.discoverTopic)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12).frame(height: 44)
-                    .background(xListsCard, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
-                Button {
-                    topicLists.discoverTopicLive(query: topicLists.discoverTopic, settings: settings, fallback: settings.feedBuffer)
-                } label: {
-                    if topicLists.isSearchingTopic {
-                        HStack(spacing: 8) { ProgressView().scaleEffect(0.8); Text("Discovering…") }
-                    } else {
-                        Text("Discover")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    TextField("Topic (e.g. local LLMs, RDNA R9700)", text: $topicLists.discoverTopic)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .xListDarkField()
+                        .submitLabel(.search)
+                        .onSubmit { runDiscover() }
+                    Button { runDiscover() } label: {
+                        HStack(spacing: 6) {
+                            if topicLists.isSearchingTopic { ProgressView().tint(.white).scaleEffect(0.8) }
+                            Text(topicLists.isSearchingTopic ? "Discovering…" : "Discover")
+                                .lineLimit(1)
+                        }
                     }
+                    .buttonStyle(XListCompactPrimaryButtonStyle())
+                    .disabled(topicLists.isSearchingTopic || topicLists.discoverTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("runDiscoverButton")
                 }
-                .buttonStyle(XListPrimaryButtonStyle())
-                .disabled(topicLists.isSearchingTopic || topicLists.discoverTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier("runDiscoverButton")
-                if let url = topicLists.searchURLForTopic(topicLists.discoverTopic) {
-                    Button("Search directly on X") { onOpenURL(url); onDismissControlPlane() }
-                        .font(.caption.weight(.semibold)).foregroundStyle(xListsBlue)
+                if !topicLists.discoverTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let url = topicLists.searchURLForTopic(topicLists.discoverTopic) {
+                    Button { onOpenURL(url); onDismissControlPlane() } label: {
+                        Label("Search directly on X", systemImage: "arrow.up.right")
+                            .font(.caption.weight(.semibold)).foregroundStyle(xListsBlue)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             if let err = topicLists.searchError, !err.isEmpty {
@@ -776,6 +853,11 @@ struct XListsDiscoverView: View {
         .onChange(of: topicLists.lastDiscoveryTopic) { _, new in
             nameTouchedByUser = false; targetListName = new
         }
+    }
+
+    private func runDiscover() {
+        guard !topicLists.isSearchingTopic, !topicLists.discoverTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        topicLists.discoverTopicLive(query: topicLists.discoverTopic, settings: settings, fallback: settings.feedBuffer)
     }
 
     private var discoveredCard: some View {
@@ -817,9 +899,12 @@ struct XListsDiscoverView: View {
                         HStack(spacing: 5) {
                             Text("@\(account.handle)").font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
                             if account.verified { Image(systemName: "checkmark.seal.fill").font(.caption).foregroundStyle(xListsBlue) }
-                            Text(TopicListsManager.formatFollowerCount(account.followers)).font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(xListsBlue.opacity(0.15), in: Capsule()).foregroundStyle(xListsBlue)
+                            if account.followers >= 100 {
+                                Text(TopicListsManager.formatFollowerCount(account.followers)).font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(Color.white.opacity(0.08), in: Capsule())
+                            }
                         }
                         Text(account.bio.isEmpty ? account.whyFollow : account.bio)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -848,17 +933,14 @@ struct XListsDiscoverView: View {
         return VStack(alignment: .leading, spacing: 10) {
             TextField("List name", text: Binding(get: { targetListName }, set: { targetListName = $0; nameTouchedByUser = true }))
                 .textInputAutocapitalization(.words).autocorrectionDisabled()
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12).frame(height: 44)
-                .background(Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 11))
-                .overlay(RoundedRectangle(cornerRadius: 11).stroke(xListsHairline, lineWidth: 0.5))
+                .xListDarkField()
             if let existing {
                 Text("Matches your existing X List").font(.caption).foregroundStyle(.secondary)
                 Button {
                     topicLists.addHandlesBulkOnX(Array(selectedHandles), to: existing.id)
                 } label: {
                     if topicLists.mutatingMemberListIDs.contains(existing.id) {
-                        HStack(spacing: 8) { ProgressView().scaleEffect(0.8); Text("Adding to X…") }
+                        HStack(spacing: 8) { ProgressView().tint(.white).scaleEffect(0.8); Text("Adding to X…") }
                     } else {
                         Text("Add \(selectedHandles.count) to \"\(existing.name)\"")
                     }
@@ -867,8 +949,15 @@ struct XListsDiscoverView: View {
                 .disabled(topicLists.mutatingMemberListIDs.contains(existing.id))
                 .accessibilityIdentifier("createXListFromDiscover")
             } else {
-                Toggle("Private list", isOn: $isPrivate).tint(xListsBlue)
-                Toggle("Pin to X Home tabs", isOn: $pinToX).tint(xListsAmber)
+                VStack(spacing: 0) {
+                    Toggle("Private list", isOn: $isPrivate).tint(.green)
+                        .padding(.horizontal, 12).frame(height: 44)
+                    Rectangle().fill(xListsHairline).frame(height: 0.5).padding(.leading, 12)
+                    Toggle("Pin to X Home tabs", isOn: $pinToX).tint(.green)
+                        .padding(.horizontal, 12).frame(height: 44)
+                }
+                .background(xListsCardInset, in: RoundedRectangle(cornerRadius: 11))
+                .overlay(RoundedRectangle(cornerRadius: 11).stroke(xListsHairline, lineWidth: 0.5))
                 if pinToX && topicLists.pinnedXLists.count >= 5 {
                     Text("5/5 pinned on X — unpin one first to pin.").font(.caption).foregroundStyle(xListsAmber)
                 }
@@ -878,7 +967,7 @@ struct XListsDiscoverView: View {
                                              isPrivate: isPrivate, pin: pinToX)
                 } label: {
                     if topicLists.isCreatingXList {
-                        HStack(spacing: 8) { ProgressView().scaleEffect(0.8); Text("Creating on X…") }
+                        HStack(spacing: 8) { ProgressView().tint(.white).scaleEffect(0.8); Text("Creating on X…") }
                     } else {
                         Text("Create \"\(cleanName)\" (\(selectedHandles.count))")
                     }
@@ -943,7 +1032,7 @@ struct XListsPruneView: View {
                     Text("WATCH · \(watch.count)").font(.caption.weight(.semibold)).tracking(0.5).foregroundStyle(xListsAmber).frame(maxWidth: .infinity, alignment: .leading)
                     ForEach(watch) { account in pruneAccountRow(account) }
                 }
-                Toggle("Show Clean high-signal accounts", isOn: $showClean)
+                Toggle("Show Clean high-signal accounts", isOn: $showClean).tint(.green)
                 if showClean { ForEach(clean) { account in pruneAccountRow(account) } }
             }
         }
@@ -984,25 +1073,35 @@ struct XListsPruneView: View {
             HStack(spacing: 8) {
                 Button("Home & Following") { pruneScopeListID = nil }
                     .buttonStyle(XListChipButtonStyle(tint: pruneScopeListID == nil ? xListsBlue : .gray))
-                ForEach(topicLists.lists) { list in
-                    Button(list.name) {
-                        pruneScopeListID = list.id
-                        if topicLists.cachedFeedsByListID[list.id]?.isEmpty != false { topicLists.loadTimelineFromX(for: list) }
-                        if list.handles.isEmpty { topicLists.loadMembersFromX(for: list) }
-                    }
-                    .buttonStyle(XListChipButtonStyle(tint: pruneScopeListID == list.id ? xListsBlue : .gray))
-                }
+                ForEach(topicLists.pinnedXLists) { list in scopeChip(for: list) }
+                ForEach(topicLists.unpinnedXLists) { list in scopeChip(for: list) }
+                ForEach(topicLists.localDraftLists) { list in scopeChip(for: list) }
             }
+            .padding(.vertical, 2).padding(.trailing, 2)
         }
     }
 
-    private func pruneStat(_ label: String, _ count: Int, _ tint: Color) -> some View {
-        VStack(spacing: 2) {
-            Text("\(count)").font(.headline.bold()).foregroundStyle(.white).monospacedDigit()
-            Text(label).font(.caption2.bold()).foregroundStyle(tint)
+    private func scopeChip(for list: TopicFollowList) -> some View {
+        Button("\(list.name) · \(list.displayMemberCount)") {
+            pruneScopeListID = list.id
+            if topicLists.cachedFeedsByListID[list.id]?.isEmpty != false { topicLists.loadTimelineFromX(for: list) }
+            if list.handles.isEmpty { topicLists.loadMembersFromX(for: list) }
         }
-        .frame(maxWidth: .infinity).padding(.vertical, 8)
-        .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+        .buttonStyle(XListChipButtonStyle(tint: pruneScopeListID == list.id ? xListsBlue : .gray))
+        .lineLimit(1).frame(maxWidth: 180)
+    }
+
+    private func pruneStat(_ label: String, _ count: Int, _ tint: Color) -> some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 5) {
+                Circle().fill(count > 0 ? tint : Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
+                Text(label).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            Text("\(count)").font(.title3.weight(.semibold)).foregroundStyle(count > 0 ? tint : .white).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 10)
+        .background(xListsCardInset, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(xListsHairline, lineWidth: 0.5))
     }
 
     private func pruneAccountRow(_ account: AuditedAccount) -> some View {
@@ -1015,12 +1114,12 @@ struct XListsPruneView: View {
                 Text("@\(account.handle)").font(.subheadline.bold()).foregroundStyle(.white)
                 Text(badge).font(.caption2.bold()).foregroundStyle(tint)
                     .padding(.horizontal, 7).padding(.vertical, 3).background(tint.opacity(0.15), in: Capsule())
-                if account.isMuted { Text("Muted").font(.caption2.bold()).foregroundStyle(.secondary) }
-                if account.isVIP { Text("VIP").font(.caption2.bold()).foregroundStyle(.green) }
+                if account.isMuted { accountStatusTag("Muted") }
+                if account.isVIP { accountStatusTag("VIP", dot: .green) }
                 Spacer()
             }
             if !account.topReasons.isEmpty { Text(account.topReasons.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary) }
-            if !account.inListNames.isEmpty { Text("In: \(account.inListNames.joined(separator: ", "))").font(.caption).foregroundStyle(.teal) }
+            if !account.inListNames.isEmpty { Text("In: \(account.inListNames.joined(separator: ", "))").font(.caption).foregroundStyle(xListsBlue.opacity(0.85)) }
             if !account.sampleSnippet.isEmpty { Text(account.sampleSnippet).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -1042,7 +1141,7 @@ struct XListsPruneView: View {
                         }
                         .buttonStyle(XListChipButtonStyle(tint: .red))
                     }
-                    Button("VIP") { settings.addVIP(account.handle) }.buttonStyle(XListChipButtonStyle(tint: .green))
+                    Button("VIP") { settings.addVIP(account.handle) }.buttonStyle(XListChipButtonStyle(tint: .gray))
                     if account.verdict == .clean {
                         Menu {
                             ForEach(topicLists.lists) { list in
@@ -1053,10 +1152,13 @@ struct XListsPruneView: View {
                                 topicLists.createListOnX(name: "High Signal", topic: "", handles: [account.handle], isPrivate: true, pin: true)
                             }
                         } label: {
-                            Text("+ List").font(.caption.weight(.semibold)).foregroundStyle(.white)
-                                .padding(.horizontal, 10).frame(height: 30)
-                                .background(xListsBlue.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(xListsBlue.opacity(0.28), lineWidth: 0.5))
+                            Text("+ List")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.white.opacity(0.85))
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 32)
+                                .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(xListsHairline, lineWidth: 0.5))
                         }
                         .accessibilityLabel("Add @\(account.handle) to X List")
                     }
@@ -1066,5 +1168,15 @@ struct XListsPruneView: View {
         .padding(12)
         .background(xListsCard, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(xListsHairline, lineWidth: 0.5))
+    }
+
+    private func accountStatusTag(_ text: String, dot: Color? = nil) -> some View {
+        HStack(spacing: 4) {
+            if let dot { Circle().fill(dot).frame(width: 5, height: 5) }
+            Text(text).font(.caption2.weight(.semibold))
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 6).padding(.vertical, 2)
+        .background(Color.white.opacity(0.07), in: Capsule())
     }
 }

@@ -1580,3 +1580,109 @@ test("syncPinnedTimelineTabs skips configured lists already present as native X 
   sb.__xgateUpdateConfig({ pinnedLists: [{ id: "list-1", name: "Tech" }, { id: "list-2", name: "GPU" }] });
   assert.deepEqual(pinnedBtns(tablist).map((b) => b.getAttribute("data-xgate-pinned-tab")), ["list-2"]);
 });
+
+test("syncPinnedTimelineTabs deduplicates identical lowercase list names so only one tab is injected", () => {
+  const { sb, tablist } = makePinnedTablistHarness("/home");
+  sb.__xgateUpdateConfig({ pinnedLists: [
+    { id: "list-1", name: "Tech" },
+    { id: "list-2", name: " tech " },
+    { id: "list-3", name: "TECH" },
+    { id: "list-4", name: "GPU" },
+  ] });
+  assert.deepEqual(pinnedBtns(tablist).map((b) => b.getAttribute("data-xgate-pinned-tab")), ["list-1", "list-4"]);
+});
+
+// ---- regression: 2026 X Relay ListTimeline without legacy ----
+test("2026 X Relay ListTimeline tweet without legacy extracts text and engagement", () => {
+  api.resetSessionState();
+  const user = { core: { user_results: { result: { core: { screen_name: "relay_user", name: "Relay User" } } } } };
+  const entries = [
+    { entryId: "tweet-relay-1", content: { itemContent: { tweet_results: { result: {
+      __typename: "Tweet", rest_id: "relay-1", ...user,
+      full_text: "Relay top-level text with real content here",
+      views: { count: "4821" }, favorite_count: "37", retweet_count: "9",
+    } } } } },
+    { entryId: "tweet-relay-note", content: { itemContent: { tweet_results: { result: {
+      __typename: "Tweet", rest_id: "relay-note", ...user,
+      full_text: "https://t.co/short",
+      note_tweet_results: { result: { text: "Long note tweet body from 2026 Relay with real text." } },
+      views: { count: "99" }, favorite_count: 4, retweet_count: 2,
+    } } } } },
+    { entryId: "tweet-relay-rt", content: { itemContent: { tweet_results: { result: {
+      __typename: "Tweet", rest_id: "relay-rt", ...user,
+      retweeted_tweet_results: { result: {
+        __typename: "Tweet", rest_id: "relay-inner",
+        core: { user_results: { result: { core: { screen_name: "orig_author" } } } },
+        full_text: "Original retweeted text from 2026 Relay",
+      } },
+      views: { count: "120" }, favorite_count: "3", retweet_count: "1",
+    } } } } },
+  ];
+  const d = { data: { list_by_rest_id_v2: { tweets_timeline: { timeline: { instructions: [{ entries }] } } } } };
+  const r = api.filterGraphQLPayload("https://api.x.com/graphql/q/ListLatestTweetsTimeline", d);
+  assert.deepEqual(idsOf(r.filtered).filter((i) => i.startsWith("tweet-relay")), ["tweet-relay-1", "tweet-relay-note", "tweet-relay-rt"]);
+  const t1 = api.extractTweet(entries[0]);
+  assert.equal(t1.text, "Relay top-level text with real content here");
+  assert.equal(t1.likes, 37); assert.equal(t1.retweets, 9); assert.equal(t1.views, 4821);
+  const tn = api.extractTweet(entries[1]);
+  assert.equal(tn.text, "Long note tweet body from 2026 Relay with real text.");
+  assert.equal(tn.likes, 4); assert.equal(tn.views, 99);
+  const trt = api.extractTweet(entries[2]);
+  assert.equal(trt.text, "RT @orig_author: Original retweeted text from 2026 Relay");
+  assert.equal(trt.isRetweet, true); assert.equal(trt.likes, 3); assert.equal(trt.retweets, 1); assert.equal(trt.views, 120);
+  assert.equal(r.organicBatch.length, 3);
+  assert.equal(r.organicBatch[0].text, t1.text);
+  assert.equal(r.organicBatch[0].views, 4821);
+});
+
+// ---- regression: exact live 2026 X Relay ListTimeline Tweet JSON ----
+test("2026 X Relay Tweet schema: details.full_text, counts, views, legacy.retweeted_status_results", () => {
+  api.resetSessionState();
+  const hdUrl = "https://video.twimg.com/amplify_video/2026/pu/vid/avc1/1920x1080/rt_hd.mp4?tag=29";
+  const innerText = "Original 2026 Relay retweeted post with real text and HD video inside.";
+  const inner = {
+    __typename: "Tweet",
+    rest_id: "2131430554851811793",
+    core: { user_results: { result: { __typename: "User", core: { screen_name: "orig_relay", name: "Orig Relay" } } } },
+    details: { full_text: innerText, created_at_ms: "1772000000000", display_text_range: [0, innerText.length], hashtag_entities: [], cashtag_entities: [] },
+    media_entities2: [{
+      type: "video",
+      video_info: { variants: [
+        { content_type: "application/x-mpegURL", url: "https://video.twimg.com/amplify_video/2026/pl/master.m3u8" },
+        { bitrate: 8320000, content_type: "video/mp4", url: hdUrl }
+      ] }
+    }]
+  };
+  const outerText = "Relay 2026 retweet with details, counts, and a nested HD video.";
+  const outer = {
+    __typename: "Tweet",
+    rest_id: "2131430554851811792",
+    core: { user_results: { result: { __typename: "User", core: { screen_name: "relay_poster", name: "Relay Poster" } } } },
+    details: { full_text: outerText, created_at_ms: "1772001000000", display_text_range: [0, outerText.length], hashtag_entities: [], cashtag_entities: [] },
+    counts: { favorite_count: 123, retweet_count: 45, reply_count: 6, quote_count: 2, bookmark_count: 10 },
+    views: { count: "85393" },
+    legacy: { conversation_id_str: "2131430554851811792", entities: { hashtags: [], symbols: [] }, lang: "en", retweeted_status_results: { result: inner } },
+    media_entities2: []
+  };
+  const entry = { entryId: "tweet-2131430554851811792", content: { entryType: "TimelineTimelineItem", itemContent: { __typename: "TimelineTweet", tweet_results: { result: outer } } } };
+  const d = { data: { home: { home_timeline_urt: { instructions: [{ entries: [entry] }] } } } };
+  const r = api.filterGraphQLPayload("https://api.x.com/graphql/q/HomeTimeline", d);
+  const t = api.extractTweet(entry);
+  assert.equal(t.text, outerText);
+  assert.equal(t.likes, 123);
+  assert.equal(t.retweets, 45);
+  assert.equal(t.views, 85393);
+  assert.equal(t.createdAt, "1772001000000");
+  assert.equal(t.isRetweet, true);
+  assert.equal(api.extractTweetText({ ...outer, details: { ...outer.details, full_text: "" } }, null), "RT @orig_relay: " + innerText);
+  assert.equal(api.extractTweet({ ...entry, content: { itemContent: { tweet_results: { result: { ...outer, counts: { ...outer.counts, favorite_count: "456", retweet_count: "78" } } } } } }).likes, 456);
+  assert.ok(idsOf(r.filtered).includes("tweet-2131430554851811792"));
+  assert.equal(r.organicBatch.length, 1);
+  assert.equal(r.organicBatch[0].text, outerText);
+  assert.equal(r.organicBatch[0].likes, 123);
+  assert.equal(r.organicBatch[0].isRepost, true);
+  assert.equal(r.organicBatch[0].views, 85393);
+  assert.equal(api.videoMediaMap.get("2131430554851811793")?.url, hdUrl);
+  assert.equal(api.videoMediaMap.get("2131430554851811793")?.label, "1080p");
+  assert.equal(api.videoMediaMap.get("2131430554851811792")?.url, hdUrl);
+});
