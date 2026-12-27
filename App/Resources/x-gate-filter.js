@@ -939,10 +939,12 @@
       var cfg = getConfig();
       if (cfg.enabled === false || cfg.showInFeedQuickBlock === false || typeof document === "undefined" || !document.querySelectorAll) { removeQuickBlockButtons(); return; }
       tweetArticles().forEach(function (art) {
-        var caret = art.querySelector('[data-testid="caret"]') || art.querySelector('[aria-label="More"]');
         var post = postContextFromArticle(art);
-        var parent = caret && caret.parentNode;
-        if (!caret || !post || !parent || !parent.appendChild) return;
+        if (!post) return;
+        var group = null; try { group = art.querySelector && art.querySelector("[role='group']"); } catch (_) {}
+        var caret = art.querySelector('[data-testid="caret"]') || art.querySelector('[aria-label="More"]');
+        var parent = (group && group.appendChild) ? group : (caret && caret.parentNode);
+        if (!parent || !parent.appendChild) return;
         var existingQb = art.querySelector && art.querySelector(".xgate-qb-btn");
         if (existingQb && existingQb.parentNode === parent) { art.setAttribute("data-xgate-qb", "1"); return; }
         if (art.getAttribute("data-xgate-qb") === "1" && existingQb && existingQb.parentNode === parent) return;
@@ -953,16 +955,24 @@
         button.setAttribute("aria-label", "Quick block post");
         button.setAttribute("title", "Quick block post");
         button.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M5 19L19 5"></path></svg>';
-        button.style.cssText = "position:absolute;right:30px;top:50%;transform:translateY(-50%);width:26px;height:26px;min-width:26px;min-height:26px;padding:0;margin:0;border:1px solid rgba(255,255,255,0.45);border-radius:999px;background:rgba(255,255,255,0.06);color:rgba(255,255,255,0.45);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:2;opacity:0.75;vertical-align:middle;";
-        var position = window.getComputedStyle ? window.getComputedStyle(parent).position : parent.style.position;
-        if (!position || position === "static") parent.style.position = "relative";
-        ["touchstart", "pointerdown", "pointerup", "touchend", "mousedown", "mouseup"].forEach(function (type) {
+        var qbIsInlineGroup = (parent === group);
+        button.style.cssText = (qbIsInlineGroup ? "position:relative;margin-left:6px;flex:0 0 auto;" : "position:absolute;right:30px;top:50%;transform:translateY(-50%);") + "width:28px;height:28px;min-width:28px;min-height:28px;padding:0;margin-top:0;margin-bottom:0;margin-right:0;border:1px solid rgba(255,255,255,0.35);border-radius:999px;background:rgba(255,255,255,0.08);color:rgba(255,255,255,0.65);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:20;opacity:0.9;vertical-align:middle;";
+        if (!qbIsInlineGroup) {
+          var position = window.getComputedStyle ? window.getComputedStyle(parent).position : parent.style.position;
+          if (!position || position === "static") parent.style.position = "relative";
+        }
+        ["touchstart", "pointerdown", "pointerup", "mousedown", "mouseup"].forEach(function (type) {
           button.addEventListener(type, function (e) { e.stopPropagation(); e.stopImmediatePropagation(); });
         });
-        button.addEventListener("click", function (e) {
-          e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
-          postMessage({ type: "quickBlockPost", post: post });
-        });
+        var lastQbAt = 0;
+        function doQuickBlock(e) {
+          if (e) { e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); }
+          var now = Date.now(); if (now - lastQbAt < 400) return; lastQbAt = now;
+          var freshPost = postContextFromArticle(art) || post;
+          postMessage({ type: "quickBlockPost", post: freshPost });
+        }
+        button.addEventListener("touchend", doQuickBlock);
+        button.addEventListener("click", doQuickBlock);
         parent.appendChild(button);
         art.setAttribute("data-xgate-qb", "1");
       });
@@ -1014,6 +1024,31 @@
     for (var j = 0; j < vids.length; j++) { var mv = vids[j]; if (!mv) continue; var inModal = false; try { inModal = !!(mv.closest && (mv.closest('[role="dialog"]') || mv.closest('[data-testid="videoPlayer"]'))); } catch (_) {} if (inModal && mv.readyState >= 2) return mv; }
     return null;
   }
+  function findVisibleVideoArticle() {
+    try {
+      var arts = tweetArticles();
+      if (!arts.length) return null;
+      var vh = (typeof window !== "undefined" && window.innerHeight) ? window.innerHeight : 844;
+      var best = null, bestDist = 1e9;
+      for (var i = 0; i < arts.length; i++) {
+        var art = arts[i];
+        var pc = postContextFromArticle(art);
+        if (!pc || !pc.id) continue;
+        var info = videoMediaMap.get(pc.id) || findArticleVideoFallback(art);
+        if (!info) continue;
+        if (typeof art.getBoundingClientRect === "function") {
+          var rect = art.getBoundingClientRect();
+          if (rect.height <= 0 || rect.bottom < 0 || rect.top > vh) continue;
+          var mid = (rect.top + rect.bottom) / 2;
+          var dist = Math.abs(mid - vh / 2);
+          if (dist < bestDist) { bestDist = dist; best = { id: pc.id, handle: pc.handle || "", text: pc.text || "", info: info }; }
+        } else if (!best) {
+          best = { id: pc.id, handle: pc.handle || "", text: pc.text || "", info: info };
+        }
+      }
+      return best;
+    } catch (_) { return null; }
+  }
   function resolvePlayingVideo(v) {
     if (!v) return null;
     try {
@@ -1042,7 +1077,7 @@
       if (bare) match = [bare[0], "", bare[1]];
       if (!match) {
         var playing = findPlayingOrModalVideo();
-        var resolved = playing ? resolvePlayingVideo(playing) : null;
+        var resolved = (playing ? resolvePlayingVideo(playing) : null) || findVisibleVideoArticle();
         if (resolved && resolved.info) {
           var fallbackId = resolved.id || "video";
           var meta2 = organicMetadataMap.get(fallbackId);

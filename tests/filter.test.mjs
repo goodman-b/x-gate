@@ -1175,7 +1175,7 @@ test("2026 X plain <article> without data-testid gets inline ↓ and quick-block
     };
   };
   const groupChildren = [];
-  const group = { style: { position: "static" }, appendChild(c) { c.parentNode = group; groupChildren.push(c); }, querySelector: (s) => s === "[data-xgate-dl-btn]" ? (groupChildren[0] || null) : null };
+  const group = { style: { position: "static" }, appendChild(c) { c.parentNode = group; groupChildren.push(c); }, querySelector: (s) => s === "[data-xgate-dl-btn]" ? (groupChildren.find((c) => c.getAttribute("data-xgate-dl-btn")) || null) : (s === ".xgate-qb-btn" ? (groupChildren.find((c) => c.className === "xgate-qb-btn") || null) : null) };
   const moreParentChildren = [];
   const moreParent = { style: { position: "static" }, appendChild(c) { c.parentNode = moreParent; moreParentChildren.push(c); }, querySelector: (s) => s === ".xgate-qb-btn" ? (moreParentChildren[0] || null) : null };
   const moreBtn = { parentNode: moreParent };
@@ -1205,10 +1205,9 @@ test("2026 X plain <article> without data-testid gets inline ↓ and quick-block
   const sb = loadInSandbox({ document: docStub, location: { pathname: "/home", href: "https://x.com/home", hostname: "x.com" }, getComputedStyle: () => ({ position: "static" }) });
   sb.__XGATE_TEST_EXPORT__.videoMediaMap.set("2026001", { url: "https://video.twimg.com/amplify_video/1/vid/avc1/1920x1080/hi.mp4", label: "1080p", isGif: false });
   sb.__xgateUpdateConfig({ enabled: true, showVideoDownloadButton: true, showInFeedQuickBlock: true });
-  assert.equal(groupChildren.length, 1);
-  assert.equal(groupChildren[0].getAttribute("aria-label"), "Download video");
-  assert.equal(moreParentChildren.length, 1);
-  assert.equal(moreParentChildren[0].getAttribute("aria-label"), "Quick block post");
+  const labels = groupChildren.map((c) => c.getAttribute("aria-label"));
+  assert.ok(labels.includes("Download video"), JSON.stringify(labels));
+  assert.ok(labels.includes("Quick block post"), JSON.stringify(labels));
 });
 test("api.x.com/graphql/ sniff + sessionStorage persists pendingNativeSearch across reload", async () => {
   const store = {};
