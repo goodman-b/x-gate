@@ -1308,3 +1308,99 @@ test("Post Detail focal article with only [aria-label=More] and no engagement ba
   sb.__XGATE_TEST_EXPORT__.applyQuickBlockButtons();
   assert.equal(moreParent.children.length, 0, "More parent must not receive quick-block button");
 });
+
+// ---- pinned lists native tablist ----
+function makePinnedTablistHarness(pathname = "/home") {
+  class FakeEl {
+    constructor(tag) { this.tagName = String(tag || "div").toUpperCase(); this._attrs = {}; this.style = {}; this.children = []; this._listeners = {}; this.parentNode = null; this._text = ""; this.type = ""; }
+    set textContent(v) { this._text = String(v ?? ""); this.children = []; }
+    get textContent() { return this._text; }
+    setAttribute(k, v) { this._attrs[k] = String(v); }
+    getAttribute(k) { return k in this._attrs ? this._attrs[k] : null; }
+    removeAttribute(k) { delete this._attrs[k]; }
+    appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+    remove() { if (this.parentNode) { const i = this.parentNode.children.indexOf(this); if (i >= 0) this.parentNode.children.splice(i, 1); this.parentNode = null; } }
+    addEventListener(t, fn) { (this._listeners[t] ||= []).push(fn); }
+    fire(t) { const ev = { preventDefault() {}, stopPropagation() {} }; for (const fn of this._listeners[t] || []) fn.call(this, ev); }
+    click() { this.fire("click"); }
+    getBoundingClientRect() { return { top: 56, bottom: 112, height: 56, left: 0, right: 400 }; }
+    querySelectorAll(sel) {
+      if (sel === '[role="tab"]') return this.children.filter((c) => c.getAttribute("role") === "tab");
+      if (sel === '[data-xgate-pinned-tab]') return this.children.filter((c) => c.getAttribute("data-xgate-pinned-tab"));
+      if (sel === '[data-xgate-tab-bar="1"]') return this.children.filter((c) => c.getAttribute("data-xgate-tab-bar") === "1");
+      return [];
+    }
+    querySelector() { return null; }
+  }
+  const tablist = new FakeEl("div"); tablist.setAttribute("role", "tablist");
+  const forYou = new FakeEl("button"); forYou.setAttribute("role", "tab"); forYou.textContent = "For you"; tablist.appendChild(forYou);
+  const following = new FakeEl("button"); following.setAttribute("role", "tab"); following.textContent = "Following"; tablist.appendChild(following);
+  const msgs = [];
+  const docStub = {
+    readyState: "complete", head: { appendChild() {} }, body: {},
+    getElementById: () => null, createElement: (t) => new FakeEl(t), addEventListener() {},
+    querySelectorAll(sel) {
+      if (sel === '[role="tablist"]') return [tablist];
+      if (sel === '[data-xgate-pinned-tab]') return tablist.children.filter((c) => c.getAttribute("data-xgate-pinned-tab"));
+      if (sel === '[role="tab"]') return tablist.children.filter((c) => c.getAttribute("role") === "tab");
+      return [];
+    },
+  };
+  const location = { pathname, href: "https://x.com" + pathname, hostname: "x.com" };
+  const sb = loadInSandbox({ document: docStub, location, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  return { sb, tablist, forYou, following, msgs, location };
+}
+const pinnedBtns = (tablist) => tablist.children.filter((c) => c.getAttribute("data-xgate-pinned-tab"));
+
+test("syncPinnedTimelineTabs injects pinned tabs into [role=tablist] on /home and click posts selectPinnedList", () => {
+  const { sb, tablist, msgs } = makePinnedTablistHarness("/home");
+  sb.__xgateUpdateConfig({ pinnedLists: [{ id: "list-1", name: "Tech" }, { id: "list-2", name: "GPU" }] });
+  const btns = pinnedBtns(tablist);
+  assert.equal(btns.length, 2);
+  assert.equal(btns[0].getAttribute("data-xgate-pinned-tab"), "list-1");
+  assert.equal(btns[0].getAttribute("aria-label"), "Tech");
+  assert.equal(btns[0].textContent, "Tech");
+  assert.ok(btns[0].style.cssText.includes("height:56px"), btns[0].style.cssText);
+  assert.ok(btns[0].style.cssText.includes("rgb(113,118,123)"), btns[0].style.cssText);
+  assert.equal(btns[0].children[0].getAttribute("data-xgate-tab-bar"), "1");
+  assert.ok(btns[0].children[0].style.cssText.includes("display:none"));
+  msgs.length = 0;
+  btns[0].click();
+  const msg = msgs.find((m) => m.type === "selectPinnedList");
+  assert.ok(msg, JSON.stringify(msgs));
+  assert.equal(msg.listId, "list-1");
+  assert.equal(msg.tabBarBottom, 112);
+  assert.ok(btns[0].style.cssText.includes("#e7e9ea") && btns[0].style.cssText.includes("font-weight:700"), btns[0].style.cssText);
+  assert.ok(btns[0].children[0].style.cssText.includes("display:block"));
+});
+
+test("clicking native For you / Following clears active pinned list and posts listId null", () => {
+  const { sb, tablist, forYou, following, msgs } = makePinnedTablistHarness("/home");
+  sb.__xgateUpdateConfig({ pinnedLists: [{ id: "list-1", name: "Tech" }] });
+  sb.__xgateSetActivePinnedList("list-1");
+  assert.ok(pinnedBtns(tablist)[0].style.cssText.includes("#e7e9ea"));
+  msgs.length = 0;
+  forYou.click();
+  let msg = msgs.find((m) => m.type === "selectPinnedList");
+  assert.ok(msg && msg.listId === null && msg.tabBarBottom === 0, JSON.stringify(msgs));
+  assert.ok(pinnedBtns(tablist)[0].style.cssText.includes("rgb(113,118,123)"));
+  sb.__xgateSetActivePinnedList("list-1");
+  msgs.length = 0;
+  following.click();
+  msg = msgs.find((m) => m.type === "selectPinnedList");
+  assert.ok(msg && msg.listId === null, JSON.stringify(msgs));
+});
+
+test("updating pinnedLists removes unpinned tabs and non-/home routes remove injected tabs", () => {
+  const { sb, tablist, location } = makePinnedTablistHarness("/home");
+  sb.__xgateUpdateConfig({ pinnedLists: [{ id: "list-1", name: "Tech" }, { id: "list-2", name: "GPU" }] });
+  assert.equal(pinnedBtns(tablist).length, 2);
+  sb.__xgateUpdateConfig({ pinnedLists: [{ id: "list-2", name: "GPU" }] });
+  assert.deepEqual(pinnedBtns(tablist).map((b) => b.getAttribute("data-xgate-pinned-tab")), ["list-2"]);
+  location.pathname = "/search";
+  sb.__XGATE_TEST_EXPORT__.syncPinnedTimelineTabs();
+  assert.equal(pinnedBtns(tablist).length, 0);
+  location.pathname = "/home";
+  sb.__xgateUpdateConfig({ pinnedLists: [{ id: "list-2", name: "GPU" }] });
+  assert.equal(pinnedBtns(tablist).length, 1);
+});

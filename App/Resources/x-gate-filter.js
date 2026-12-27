@@ -2,7 +2,7 @@
  * Node tests via globalThis.__XGATE_TEST_EXPORT__ / module.exports. */
 (function () {
   "use strict";
-  var DEFAULT_CONFIG = { enabled: true, stripAds: true, stripClutter: true, stripTelemetry: true, cleanLinks: true, defaultFollowing: false, chronologicalFollowing: true, hideReposts: false, hideQuotes: false, hideReplies: false, hideBlueCheckReplies: false, hideBlueCheckSlop: false, hideParodyAccounts: true, hideVanityMetrics: false, hideGrokAndPremium: true, heuristicSlopEnabled: true, heuristicSlopThreshold: 60, slopAction: "collapse", mutedRules: [], mutedKeywords: [], mutedHandles: [], vipHandles: [], extraBlockedURLs: [], extraCosmeticCSS: [], extraMutedHandles: [], extraMutedKeywords: [], hiddenTweetIds: [], showInFeedQuickBlock: true, videoQuality: "highest", showVideoDownloadButton: true };
+  var DEFAULT_CONFIG = { enabled: true, stripAds: true, stripClutter: true, stripTelemetry: true, cleanLinks: true, defaultFollowing: false, chronologicalFollowing: true, hideReposts: false, hideQuotes: false, hideReplies: false, hideBlueCheckReplies: false, hideBlueCheckSlop: false, hideParodyAccounts: true, hideVanityMetrics: false, hideGrokAndPremium: true, heuristicSlopEnabled: true, heuristicSlopThreshold: 60, slopAction: "collapse", mutedRules: [], mutedKeywords: [], mutedHandles: [], vipHandles: [], extraBlockedURLs: [], extraCosmeticCSS: [], extraMutedHandles: [], extraMutedKeywords: [], hiddenTweetIds: [], showInFeedQuickBlock: true, videoQuality: "highest", showVideoDownloadButton: true, pinnedLists: [], activePinnedListId: null };
   function isObj(v) { return v !== null && typeof v === "object"; }
   function unwrapTweetResult(obj) {
     var cur = obj;
@@ -1105,7 +1105,108 @@
     postMessage({ type: "activePost", post: activePost });
     lastActivePostID = id; lastActivePostText = text; lastActivePostVideo = videoUrl; lastActivePostMissing = false;
   }
+  var activePinnedListId = null;
+  function setActivePinnedList(id) { activePinnedListId = id || null; try { if (typeof window !== "undefined") window.__XGATE_CONFIG__ = Object.assign({}, window.__XGATE_CONFIG__ || {}, { activePinnedListId: activePinnedListId }); } catch (_) {} }
+  function updatePinnedTabHighlights(tablist) {
+    try {
+      if (!tablist || !tablist.querySelectorAll) return;
+      Array.prototype.forEach.call(tablist.querySelectorAll('[role="tab"]'), function (btn) {
+        if (!btn || !btn.getAttribute) return;
+        var pinnedId = btn.getAttribute("data-xgate-pinned-tab");
+        if (pinnedId) {
+          var active = activePinnedListId === pinnedId;
+          btn.style.cssText = "position:relative;flex:0 0 auto;min-width:88px;height:56px;padding:0 16px;background:transparent;border:none;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;cursor:pointer;font-size:15px;font-family:inherit;color:" + (active ? "#e7e9ea" : "rgb(113,118,123)") + ";font-weight:" + (active ? "700" : "500") + ";";
+          try { btn.setAttribute("aria-selected", active ? "true" : "false"); } catch (_) {}
+          var bars = btn.querySelectorAll ? btn.querySelectorAll('[data-xgate-tab-bar="1"]') : [];
+          Array.prototype.forEach.call(bars || [], function (bar) { bar.style.cssText = "position:absolute;bottom:0;left:16px;right:16px;height:4px;border-radius:999px;background:#1d9bf0;display:" + (active ? "block" : "none") + ";"; });
+        } else if (activePinnedListId) {
+          try { btn.setAttribute("aria-selected", "false"); if (btn.style) btn.style.opacity = "0.55"; } catch (_) {}
+        } else {
+          try { if (btn.style) btn.style.opacity = ""; } catch (_) {}
+        }
+      });
+    } catch (_) {}
+  }
+  function syncPinnedTimelineTabs() {
+    try {
+      if (typeof document === "undefined" || !document.querySelectorAll || typeof window === "undefined" || !window.location) return;
+      var pathname = window.location.pathname || "";
+      if (pathname !== "/home" && pathname !== "/") {
+        Array.prototype.forEach.call(document.querySelectorAll('[data-xgate-pinned-tab]') || [], function (b) { if (b && b.remove) b.remove(); });
+        return;
+      }
+      var tablists = document.querySelectorAll('[role="tablist"]');
+      if (!tablists || !tablists.length) return;
+      var tablist = null;
+      for (var ti = 0; ti < tablists.length; ti++) {
+        var tabs = tablists[ti] && tablists[ti].querySelectorAll ? tablists[ti].querySelectorAll('[role="tab"]') : [];
+        var hasNative = false;
+        Array.prototype.forEach.call(tabs || [], function (t) { if (t && t.getAttribute && !t.getAttribute("data-xgate-pinned-tab")) hasNative = true; });
+        if (hasNative) { tablist = tablists[ti]; break; }
+      }
+      if (!tablist) return;
+      Array.prototype.forEach.call(tablist.querySelectorAll('[role="tab"]') || [], function (btn) {
+        if (!btn || !btn.getAttribute || btn.getAttribute("data-xgate-pinned-tab")) return;
+        if (btn.getAttribute("data-xgate-native-tab-bound") === "1") return;
+        btn.setAttribute("data-xgate-native-tab-bound", "1");
+        btn.addEventListener("click", function () { setActivePinnedList(null); updatePinnedTabHighlights(tablist); postMessage({ type: "selectPinnedList", listId: null, tabBarBottom: 0 }); }, { passive: true });
+      });
+      var cfg = getConfig();
+      var pinnedLists = Array.isArray(cfg.pinnedLists) ? cfg.pinnedLists : [];
+      if (pinnedLists.length > 0 && tablist.style) {
+        try { tablist.style.overflowX = "auto"; tablist.style.flexWrap = "nowrap"; } catch (_) {}
+      }
+      var wanted = {};
+      pinnedLists.forEach(function (item) { if (item && item.id != null) wanted[String(item.id)] = item; });
+      Array.prototype.forEach.call(tablist.querySelectorAll('[data-xgate-pinned-tab]') || [], function (btn) {
+        if (btn && btn.getAttribute && !wanted[btn.getAttribute("data-xgate-pinned-tab")]) btn.remove();
+      });
+      pinnedLists.forEach(function (item) {
+        if (!item || item.id == null) return;
+        var id = String(item.id), name = String(item.name || "");
+        var existing = null;
+        Array.prototype.forEach.call(tablist.querySelectorAll('[data-xgate-pinned-tab]') || [], function (b) { if (b && b.getAttribute && b.getAttribute("data-xgate-pinned-tab") === id) existing = b; });
+        var btn = existing;
+        if (!btn) {
+          btn = document.createElement("button");
+          btn.type = "button";
+          try { btn.setAttribute("role", "tab"); btn.setAttribute("data-xgate-pinned-tab", id); } catch (_) {}
+          var lastAt = 0;
+          var touchStartX = 0, touchStartY = 0;
+          function doSelect(e) {
+            if (e) { if (e.preventDefault) e.preventDefault(); if (e.stopPropagation) e.stopPropagation(); }
+            var now = Date.now(); if (now - lastAt < 350) return; lastAt = now;
+            setActivePinnedList(id); updatePinnedTabHighlights(tablist);
+            var bottom = 56;
+            try { bottom = Math.round((tablist.getBoundingClientRect ? tablist.getBoundingClientRect().bottom : 56) || 56); } catch (_) { bottom = 56; }
+            postMessage({ type: "selectPinnedList", listId: id, tabBarBottom: bottom });
+          }
+          btn.addEventListener("touchstart", function (e) {
+            var t = e && e.touches && e.touches[0];
+            if (t) { touchStartX = t.clientX; touchStartY = t.clientY; }
+          }, { passive: true });
+          btn.addEventListener("touchend", function (e) {
+            var t = e && e.changedTouches && e.changedTouches[0];
+            if (t && (Math.abs(t.clientX - touchStartX) > 10 || Math.abs(t.clientY - touchStartY) > 10)) return;
+            doSelect(e);
+          });
+          btn.addEventListener("click", doSelect);
+          tablist.appendChild(btn);
+        }
+        if (btn.getAttribute("data-xgate-tab-name") !== name) {
+          btn.textContent = name;
+          try { btn.setAttribute("data-xgate-tab-name", name); } catch (_) {}
+        }
+        try { btn.setAttribute("aria-label", name); btn.setAttribute("role", "tab"); btn.setAttribute("data-xgate-pinned-tab", id); } catch (_) {}
+        var bar = null;
+        if (btn.querySelectorAll) { var bars2 = btn.querySelectorAll('[data-xgate-tab-bar="1"]'); if (bars2 && bars2.length) bar = bars2[0]; }
+        if (!bar) { bar = document.createElement("span"); try { bar.setAttribute("data-xgate-tab-bar", "1"); } catch (_) {} btn.appendChild(bar); }
+      });
+      updatePinnedTabHighlights(tablist);
+    } catch (_) {}
+  }
   function syncActivePost() {
+    try { syncPinnedTimelineTabs(); } catch (_) {}
     try {
       if (typeof window === "undefined" || !window.location) return;
       var pathname = window.location.pathname || "";
@@ -1158,7 +1259,7 @@
     try { if (typeof document !== "undefined" && document.addEventListener) { document.addEventListener("play", syncActivePost, true); document.addEventListener("playing", syncActivePost, true); document.addEventListener("loadedmetadata", syncActivePost, true); } } catch (_) {}
     if (typeof window.setInterval === "function") window.setInterval(syncActivePost, 600);
   }
-  var api = { sniffGraphQLParams: typeof sniffGraphQLParams !== "undefined" ? sniffGraphQLParams : null, getPendingNativeSearch: function () { return pendingNativeSearch; }, findEngagementGroup: typeof findEngagementGroup !== "undefined" ? findEngagementGroup : null, parseVideoResolution: parseVideoResolution, selectVideoVariant: selectVideoVariant, processTweetVideoMedia: processTweetVideoMedia, findArticleVideoFallback: findArticleVideoFallback, parseUser: parseUser, unwrapTweetResult: unwrapTweetResult, parseSearchTimeline: parseSearchTimeline, PUBLIC_WEB_BEARER: PUBLIC_WEB_BEARER, findDocumentVideoFallback: findDocumentVideoFallback, syncActivePost: syncActivePost, extractTweetText: extractTweetText, meaningfulTextLength: meaningfulTextLength, isOrganicWorthy: isOrganicWorthy, videoMediaMap: videoMediaMap, annotateArticles: typeof annotateArticles !== "undefined" ? annotateArticles : null, extractPostContext: typeof postContextFromArticle !== "undefined" ? postContextFromArticle : null, applyVideoDownloadButtons: typeof applyVideoDownloadButtons !== "undefined" ? applyVideoDownloadButtons : null, applyQuickBlockButtons: typeof applyQuickBlockButtons !== "undefined" ? applyQuickBlockButtons : null, isTelemetryURL: isTelemetryURL, isExtraBlockedURL: isExtraBlockedURL, filterGraphQLPayload: filterGraphQLPayload, detectSurface: detectSurface, isGraphQLOrTimeline: isGraphQLOrTimeline, isPromotedEntry: isPromotedEntry, isClutterEntry: isClutterEntry, matchesSlop: matchesSlop, getConfig: getConfig, DEFAULT_CONFIG: DEFAULT_CONFIG, scoreSlop: scoreSlop, isMuted: isMuted, containsWholeWord: containsWholeWord, isValidRegex: isValidRegex, foldText: foldText, MuteEngine: MuteEngine, cleanExpandedUrl: cleanExpandedUrl, cleanLinksIn: cleanLinksIn, extractTweet: extractTweet, applyCosmeticCSS: applyCosmeticCSS, applyDomVerdicts: applyDomVerdicts, verdictMap: verdictMap, revealedIds: revealedIds, getVerdicts: function () { return Array.from(verdictMap.values()); }, resetSessionState: resetSessionState, isParody: isParody, hasCommunityNoteIn: hasCommunityNoteIn };
+  var api = { sniffGraphQLParams: typeof sniffGraphQLParams !== "undefined" ? sniffGraphQLParams : null, getPendingNativeSearch: function () { return pendingNativeSearch; }, findEngagementGroup: typeof findEngagementGroup !== "undefined" ? findEngagementGroup : null, parseVideoResolution: parseVideoResolution, selectVideoVariant: selectVideoVariant, processTweetVideoMedia: processTweetVideoMedia, findArticleVideoFallback: findArticleVideoFallback, parseUser: parseUser, unwrapTweetResult: unwrapTweetResult, parseSearchTimeline: parseSearchTimeline, PUBLIC_WEB_BEARER: PUBLIC_WEB_BEARER, findDocumentVideoFallback: findDocumentVideoFallback, syncActivePost: syncActivePost, syncPinnedTimelineTabs: syncPinnedTimelineTabs, extractTweetText: extractTweetText, meaningfulTextLength: meaningfulTextLength, isOrganicWorthy: isOrganicWorthy, videoMediaMap: videoMediaMap, annotateArticles: typeof annotateArticles !== "undefined" ? annotateArticles : null, extractPostContext: typeof postContextFromArticle !== "undefined" ? postContextFromArticle : null, applyVideoDownloadButtons: typeof applyVideoDownloadButtons !== "undefined" ? applyVideoDownloadButtons : null, applyQuickBlockButtons: typeof applyQuickBlockButtons !== "undefined" ? applyQuickBlockButtons : null, isTelemetryURL: isTelemetryURL, isExtraBlockedURL: isExtraBlockedURL, filterGraphQLPayload: filterGraphQLPayload, detectSurface: detectSurface, isGraphQLOrTimeline: isGraphQLOrTimeline, isPromotedEntry: isPromotedEntry, isClutterEntry: isClutterEntry, matchesSlop: matchesSlop, getConfig: getConfig, DEFAULT_CONFIG: DEFAULT_CONFIG, scoreSlop: scoreSlop, isMuted: isMuted, containsWholeWord: containsWholeWord, isValidRegex: isValidRegex, foldText: foldText, MuteEngine: MuteEngine, cleanExpandedUrl: cleanExpandedUrl, cleanLinksIn: cleanLinksIn, extractTweet: extractTweet, applyCosmeticCSS: applyCosmeticCSS, applyDomVerdicts: applyDomVerdicts, verdictMap: verdictMap, revealedIds: revealedIds, getVerdicts: function () { return Array.from(verdictMap.values()); }, resetSessionState: resetSessionState, isParody: isParody, hasCommunityNoteIn: hasCommunityNoteIn };
   try { globalThis.__XGATE_TEST_EXPORT__ = api; } catch (_) {}
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   try { window.__xgate = api; } catch (_) {}
@@ -1167,13 +1268,16 @@
   var domObserverStarted = false, followingClicked = false, domTimer = null;
   window.__xgateUpdateConfig = function (cfg) {
     window.__XGATE_CONFIG__ = Object.assign({}, getConfig(), cfg || {});
+    if (cfg && Object.prototype.hasOwnProperty.call(cfg, "activePinnedListId")) activePinnedListId = cfg.activePinnedListId || null;
+    else if (getConfig().activePinnedListId !== undefined && activePinnedListId === null) activePinnedListId = getConfig().activePinnedListId || null;
     hiddenIdSet = new Set(asList(getConfig().hiddenTweetIds));
     applyCosmeticCSS(); applyHiddenPosts();
     if (getConfig().enabled === false) { uncollapseAll(); removeQuickBlockButtons(); applyVideoDownloadButtons(); }
     else { applyDomVerdicts(); applyQuickBlockButtons(); applyVideoDownloadButtons(); }
-    syncActivePost(); maybeClickFollowing();
+    syncPinnedTimelineTabs(); syncActivePost(); maybeClickFollowing();
     return window.__XGATE_CONFIG__;
   };
+  window.__xgateSetActivePinnedList = function (id) { setActivePinnedList(id || null); syncPinnedTimelineTabs(); };
   window.__xgateHidePost = function (id) {
     id = String(id == null ? "" : id);
     if (!id) return;
@@ -1196,7 +1300,7 @@
     try {
       if (domObserverStarted || typeof document === "undefined" || typeof MutationObserver === "undefined" || !document.body) return;
       domObserverStarted = true;
-      var obs = new MutationObserver(function (mutations) { var relevant = false; (mutations || []).forEach(function (m) { [m.addedNodes, m.removedNodes].forEach(function (list) { Array.prototype.forEach.call(list || [], function (n) { if (!n || n.nodeType !== 1) return; var dt = n.getAttribute ? n.getAttribute("data-testid") : ""; if (n.tagName === "ARTICLE" || n.tagName === "VIDEO" || dt === "caret" || dt === "videoPlayer" || dt === "videoComponent" || (n.querySelector && n.querySelector('article, [data-testid="caret"], video, [data-testid="videoPlayer"], [data-testid="videoComponent"]'))) relevant = true; }); }); }); if (!relevant) return; if (domTimer) return; domTimer = setTimeout(function () { domTimer = null; applyHiddenPosts(); applyDomVerdicts(); applyQuickBlockButtons(); applyVideoDownloadButtons(); syncActivePost(); }, 100); });
+      var obs = new MutationObserver(function (mutations) { var relevant = false; (mutations || []).forEach(function (m) { [m.addedNodes, m.removedNodes].forEach(function (list) { Array.prototype.forEach.call(list || [], function (n) { if (!n || n.nodeType !== 1) return; var dt = n.getAttribute ? n.getAttribute("data-testid") : ""; if (n.tagName === "ARTICLE" || n.tagName === "VIDEO" || dt === "caret" || dt === "videoPlayer" || dt === "videoComponent" || (n.getAttribute && n.getAttribute("role") === "tablist") || (n.querySelector && (n.querySelector('article, [data-testid="caret"], video, [data-testid="videoPlayer"], [data-testid="videoComponent"]') || n.querySelector('[role="tablist"]')))) relevant = true; }); }); }); if (!relevant) return; if (domTimer) return; domTimer = setTimeout(function () { domTimer = null; applyHiddenPosts(); applyDomVerdicts(); applyQuickBlockButtons(); applyVideoDownloadButtons(); syncPinnedTimelineTabs(); syncActivePost(); }, 100); });
       obs.observe(document.body, { childList: true, subtree: true });
       if (typeof window.setInterval === "function") window.setInterval(function () { try { applyVideoDownloadButtons(); } catch (_) {} }, 1200);
     } catch (_) {}
@@ -1419,7 +1523,7 @@
     } catch (_) {}
   }
   if (typeof document !== "undefined" && document.addEventListener) {
-    var __xgateInitDom = function () { applyCosmeticCSS(); applyHiddenPosts(); maybeClickFollowing(); startDomObserver(); applyDomVerdicts(); applyQuickBlockButtons(); applyVideoDownloadButtons(); startActivePostTracking(); startPendingSearchWatcher(); };
+    var __xgateInitDom = function () { applyCosmeticCSS(); applyHiddenPosts(); syncPinnedTimelineTabs(); maybeClickFollowing(); startDomObserver(); applyDomVerdicts(); applyQuickBlockButtons(); applyVideoDownloadButtons(); startActivePostTracking(); startPendingSearchWatcher(); };
     if (document.readyState !== "loading") { try { __xgateInitDom(); } catch (_) {} }
     document.addEventListener("DOMContentLoaded", __xgateInitDom);
   }

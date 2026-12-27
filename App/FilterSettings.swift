@@ -684,6 +684,14 @@ final class FilterSettings: ObservableObject {
                                    expiresAtMs: expiry, enabled: true))
     }
 
+    func addVIP(_ handle: String) {
+        let normalized = Self.normalizedHandle(handle)
+        guard !normalized.isEmpty, !vipHandleSet.contains(normalized) else { return }
+        var vip = Self.splitList(vipHandlesText).map(Self.normalizedHandle).filter { !$0.isEmpty }
+        vip.append(normalized)
+        vipHandlesText = vip.joined(separator: ", ")
+    }
+
     func addRule(_ rule: MuteRule) {
         if let index = mutedRules.firstIndex(where: { $0.id == rule.id }) {
             mutedRules[index] = rule
@@ -705,7 +713,7 @@ final class FilterSettings: ObservableObject {
         recentEvents.removeAll()
     }
 
-    func jsConfigJSON(extraBlockedURLs: [String] = [], extraCosmeticCSS: [String] = [], extraMutedHandles: [String] = [], extraMutedKeywords: [String] = []) -> String {
+    func jsConfigJSON(extraBlockedURLs: [String] = [], extraCosmeticCSS: [String] = [], extraMutedHandles: [String] = [], extraMutedKeywords: [String] = [], pinnedLists: [[String: String]] = []) -> String {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let rules = mutedRules.filter {
             $0.enabled && ($0.expiresAtMs.map { $0 > nowMs } ?? true)
@@ -752,7 +760,8 @@ final class FilterSettings: ObservableObject {
             "hiddenTweetIds": hiddenTweetIds,
             "showInFeedQuickBlock": showInFeedQuickBlock,
             "videoQuality": videoQuality.rawValue,
-            "showVideoDownloadButton": showVideoDownloadButton
+            "showVideoDownloadButton": showVideoDownloadButton,
+            "pinnedLists": pinnedLists
         ]
         return Self.jsonString(object)
     }

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import SafariServices
 
 private let xgateAmber = Color(red: 1.0, green: 0.65, blue: 0.0)
@@ -20,8 +21,11 @@ struct ContentView: View {
     @State private var backTrigger = 0
     @State private var homeTrigger = 0
     @State private var selectedPinnedListID: String? = nil
+    @State private var pinnedTabBarHeight: CGFloat = 56
     @State private var capsuleOffset: CGSize = .zero
     @State private var capsuleDragStart: CGSize = .zero
+    @State private var isDraggingCapsule = false
+    @State private var lastDragEndedAt: Date = .distantPast
     @State private var activePost: ActivePostContext? = nil
     @State private var hidePostID: String? = nil
     @State private var fallbackShareTask: Task<Void, Never>? = nil
@@ -45,15 +49,28 @@ struct ContentView: View {
         }
     }
 
-    private static let capsuleSize = CGSize(width: 172, height: 38)
+    private static let capsuleSize = CGSize(width: 166, height: 44)
     private static let capsuleTrailing: CGFloat = 14
     private static let capsuleBottom: CGFloat = 136
     private var capsuleWidth: CGFloat {
+        // Estimate for edge-snap / clamping: 10pt horizontal padding each side +
+        // 34pt hit zones + 4pt spacing + 0.5pt dividers for the three always-on
+        // primary buttons (Live, Lists, AI Brain), plus conditional buttons.
         var w = Self.capsuleSize.width
-        if canGoBack { w += 62 }
-        if activePost != nil { w += 42 }
-        if let post = activePost, let videoUrl = post.videoUrl, !videoUrl.isEmpty { w += 42 }
+        if canGoBack || selectedPinnedListID != nil { w += 56 } // Back + divider
+        if activePost != nil { w += 44 } // divider + post-action pill
+        if let post = activePost, let videoUrl = post.videoUrl, !videoUrl.isEmpty { w += 44 } // divider + download pill
         return w
+    }
+
+    private func runIslandAction(_ action: () -> Void) {
+        guard !isDraggingCapsule, Date().timeIntervalSince(lastDragEndedAt) >= 0.28 else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        action()
+    }
+
+    private func islandDivider() -> some View {
+        Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 16)
     }
 
     var body: some View {
@@ -61,119 +78,28 @@ struct ContentView: View {
             ZStack(alignment: .bottomTrailing) {
                 Color.black.ignoresSafeArea()
                 XWebView(settings: settings, telemetry: telemetry, listsManager: listsManager, topicLists: topicLists, slopBrain: slopBrain, videoDownloader: videoDownloader, navigateTarget: $navigateTarget,
-                         reloadTrigger: $reloadTrigger, hidePostID: $hidePostID, backTrigger: $backTrigger, homeTrigger: $homeTrigger,
-                         onActivePost: { activePost = $0 }, onQuickBlockPost: { activeSheet = .postAction($0) }, onCanGoBackChange: { canGoBack = $0 }) { url in activeSheet = .safari(url) }
+                         reloadTrigger: $reloadTrigger, hidePostID: $hidePostID, backTrigger: $backTrigger, homeTrigger: $homeTrigger, selectedPinnedListID: $selectedPinnedListID,
+                         onActivePost: { activePost = $0 }, onSelectPinnedList: { id, height in selectedPinnedListID = id; pinnedTabBarHeight = height }, onQuickBlockPost: { activeSheet = .postAction($0) }, onCanGoBackChange: { canGoBack = $0 }) { url in activeSheet = .safari(url) }
                     .ignoresSafeArea(edges: .bottom)
                 if let activeList = topicLists.pinnedLists.first(where: { $0.id == selectedPinnedListID }) {
-                    NativeListTimelineBody(list: activeList, topicLists: topicLists, videoDownloader: videoDownloader, topInset: 54) { url in
+                    NativeListTimelineBody(list: activeList, topicLists: topicLists, videoDownloader: videoDownloader, topInset: 8) { url in
                         selectedPinnedListID = nil
                         navigateTarget = url
                     }
-                    .background(Color.black.ignoresSafeArea())
+                    .background(Color.black.ignoresSafeArea(edges: .bottom))
+                    .padding(.top, max(56, pinnedTabBarHeight))
                     .transition(.opacity)
                 }
-                HStack(spacing: 7) {
-                    if canGoBack {
-                        Button { backTrigger += 1 } label: {
-                            Text("‹ Back").font(.caption.bold())
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu { Button("Go Home") { homeTrigger += 1 } }
-                        .onLongPressGesture { homeTrigger += 1 }
-                        .accessibilityLabel("Back")
-                        Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 14)
-                    }
-                    Button {
-                        selectedTab = .live
-                        activeSheet = .controlPlane()
-                    } label: {
-                        HStack(spacing: 7) {
-                            Circle()
-                                .fill(settings.enabled ? Color.green : xgateAmber)
-                                .frame(width: 7, height: 7)
-                                .shadow(color: (settings.enabled ? Color.green : xgateAmber).opacity(0.7), radius: 4)
-                            Text("🛡️").font(.caption)
-                            Text("\(settings.totalBlocked)")
-                                .font(.caption.bold()).monospacedDigit()
-                                .lineLimit(1).minimumScaleFactor(0.75)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("openControlPlane")
-                    .accessibilityLabel("xtrmntr Live controls, \(settings.totalBlocked) blocked")
-                    Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 14)
-                    if activePost != nil {
-                        Button {
-                            if let post = activePost { activeSheet = .postAction(post) }
-                        } label: {
-                            Image(systemName: "nosign")
-                                .font(.caption.bold())
-                                .foregroundStyle(.red)
-                                .frame(width: 22, height: 22)
-                                .background(Circle().fill(Color.red.opacity(0.14)))
-                        }
-                        .buttonStyle(.plain)
-                        .transition(.opacity.combined(with: .scale))
-                        .accessibilityLabel("Inspect or hide this post")
-                        Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 14)
-                            .transition(.opacity)
-                    }
-                    if let post = activePost, let videoUrl = post.videoUrl, !videoUrl.isEmpty {
-                        Button {
-                            Task { await videoDownloader.downloadAndSave(urlString: videoUrl, tweetId: post.id, handle: post.handle, label: post.videoLabel ?? "HD", saveToPhotos: true) }
-                        } label: {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.caption.bold())
-                                .foregroundStyle(.blue)
-                                .frame(width: 22, height: 22)
-                                .background(Circle().fill(Color.blue.opacity(0.14)))
-                        }
-                        .buttonStyle(.plain)
-                        .transition(.opacity.combined(with: .scale))
-                        .accessibilityLabel("Download video")
-                        .accessibilityIdentifier("downloadVideo.capsule")
-                        Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 14)
-                            .transition(.opacity)
-                    }
-                    Button {
-                        selectedTab = .live
-                        activeSheet = .controlPlane()
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: "sparkles").font(.caption.bold())
-                            if slopBrain.isClassifying {
-                                ProgressView().scaleEffect(0.55).frame(width: 14, height: 14)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("AI controls")
+                floatingIsland(in: proxy)
+            }
+            .onAppear {
+                if UserDefaults.standard.object(forKey: "xgate.islandOffsetX") != nil,
+                   UserDefaults.standard.object(forKey: "xgate.islandOffsetY") != nil {
+                    let restored = CGSize(width: UserDefaults.standard.double(forKey: "xgate.islandOffsetX"),
+                                          height: UserDefaults.standard.double(forKey: "xgate.islandOffsetY"))
+                    capsuleOffset = clampedCapsuleOffset(restored, in: proxy)
+                    capsuleDragStart = capsuleOffset
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .fixedSize()
-                .frame(height: Self.capsuleSize.height)
-                .background(Capsule().fill(Color.black.opacity(0.5)))
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
-                .animation(.snappy(duration: 0.2), value: activePost?.videoUrl)
-                .offset(capsuleOffset)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 12)
-                        .onChanged { value in
-                            let proposed = CGSize(
-                                width: capsuleDragStart.width + value.translation.width,
-                                height: capsuleDragStart.height + value.translation.height
-                            )
-                            capsuleOffset = clampedCapsuleOffset(proposed, in: proxy)
-                        }
-                        .onEnded { _ in capsuleDragStart = capsuleOffset }
-                )
-                .padding(.trailing, Self.capsuleTrailing)
-                .padding(.bottom, Self.capsuleBottom)
-                .accessibilityElement(children: .contain)
-                .accessibilityHint("Drag to reposition")
             }
             .onChange(of: proxy.size) { _, _ in
                 capsuleOffset = clampedCapsuleOffset(capsuleOffset, in: proxy)
@@ -183,59 +109,16 @@ struct ContentView: View {
                 capsuleOffset = clampedCapsuleOffset(capsuleOffset, in: proxy)
                 capsuleDragStart = capsuleOffset
             }
-        }
-        .overlay(alignment: .top) {
-            VStack(spacing: 8) {
-                if !topicLists.pinnedLists.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            Button { selectedPinnedListID = nil } label: {
-                                Label("Home", systemImage: "house.fill").font(.caption.bold())
-                                    .foregroundStyle(selectedPinnedListID == nil ? .white : .secondary)
-                                    .padding(.horizontal, 12).padding(.vertical, 8)
-                                    .background((selectedPinnedListID == nil ? Color.blue : Color.white).opacity(selectedPinnedListID == nil ? 0.9 : 0.07), in: Capsule())
-                                    .overlay(Capsule().stroke(selectedPinnedListID == nil ? Color.blue : Color.white.opacity(0.15), lineWidth: 0.5))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("pinnedTimeline.home")
-                            ForEach(topicLists.pinnedLists) { list in
-                                Button { selectedPinnedListID = list.id } label: {
-                                    Label(list.name, systemImage: "pin.fill").font(.caption.bold())
-                                        .foregroundStyle(selectedPinnedListID == list.id ? .white : .secondary)
-                                        .padding(.horizontal, 12).padding(.vertical, 8)
-                                        .background((selectedPinnedListID == list.id ? Color.blue : Color.white).opacity(selectedPinnedListID == list.id ? 0.9 : 0.07), in: Capsule())
-                                        .overlay(Capsule().stroke(selectedPinnedListID == list.id ? Color.blue : Color.white.opacity(0.15), lineWidth: 0.5))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("pinnedTimeline.\(list.id)")
-                            }
-                        }
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                    }
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
-                }
-                if let msg = videoDownloader.toastMessage {
-                    HStack(spacing: 8) {
-                        if videoDownloader.isDownloading {
-                            ProgressView().tint(.white)
-                        } else {
-                            Image(systemName: videoDownloader.toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                                .foregroundStyle(videoDownloader.toastIsError ? Color.red : Color.green)
-                        }
-                        Text(msg).font(.caption.bold()).foregroundStyle(.white).lineLimit(2)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(Color.black.opacity(0.55), in: Capsule())
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
+            .onChange(of: canGoBack) { _, _ in
+                capsuleOffset = clampedCapsuleOffset(capsuleOffset, in: proxy)
+                capsuleDragStart = capsuleOffset
             }
-            .padding(.top, 12)
+            .onChange(of: selectedPinnedListID) { _, _ in
+                capsuleOffset = clampedCapsuleOffset(capsuleOffset, in: proxy)
+                capsuleDragStart = capsuleOffset
+            }
         }
+        .overlay(alignment: .top) { toastOverlay }
         .animation(.snappy(duration: 0.25), value: videoDownloader.toastMessage)
         .onChange(of: videoDownloader.fallbackShareURL) { _, url in
             fallbackShareTask?.cancel()
@@ -282,15 +165,190 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
+    private func floatingIsland(in proxy: GeometryProxy) -> some View {
+        HStack(spacing: 4) {
+            if canGoBack || selectedPinnedListID != nil {
+                Button {
+                    runIslandAction {
+                        if selectedPinnedListID != nil { selectedPinnedListID = nil } else { backTrigger += 1 }
+                    }
+                } label: {
+                    Text("‹ Back").font(.caption.bold())
+                }
+                .buttonStyle(.plain)
+                .frame(minWidth: 34, minHeight: 36).contentShape(Rectangle())
+                .contextMenu { Button("Go Home") { runIslandAction { homeTrigger += 1 } } }
+                .onLongPressGesture { runIslandAction { homeTrigger += 1 } }
+                .accessibilityLabel("Back")
+                islandDivider()
+            }
+            Button {
+                runIslandAction { selectedTab = .live; activeSheet = .controlPlane() }
+            } label: {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(settings.enabled ? Color.green : xgateAmber)
+                        .frame(width: 7, height: 7)
+                        .shadow(color: (settings.enabled ? Color.green : xgateAmber).opacity(0.7), radius: 4)
+                    Text("🛡️").font(.caption)
+                    Text("\(settings.totalBlocked)")
+                        .font(.caption.bold()).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                }
+            }
+            .buttonStyle(.plain)
+            .frame(minWidth: 34, minHeight: 36).contentShape(Rectangle())
+            .accessibilityIdentifier("openControlPlane")
+            .accessibilityLabel("xtrmntr Live controls, \(settings.totalBlocked) blocked")
+            islandDivider()
+            Button {
+                runIslandAction { selectedTab = .lists; activeSheet = .controlPlane() }
+            } label: {
+                Image(systemName: "list.bullet.rectangle").font(.caption.bold())
+            }
+            .buttonStyle(.plain)
+            .frame(minWidth: 34, minHeight: 36).contentShape(Rectangle())
+            .accessibilityIdentifier("openListsTab")
+            .accessibilityLabel("Follow Lists and Prune")
+            islandDivider()
+            Button {
+                runIslandAction { selectedTab = .aiBrain; activeSheet = .controlPlane() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles").font(.caption.bold())
+                    if slopBrain.isClassifying {
+                        ProgressView().scaleEffect(0.55).frame(width: 14, height: 14)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .frame(minWidth: 34, minHeight: 36).contentShape(Rectangle())
+            .accessibilityIdentifier("openAIBrainTab")
+            .accessibilityLabel("AI controls")
+            if activePost != nil {
+                islandDivider()
+                    .transition(.opacity)
+                Button {
+                    runIslandAction { if let post = activePost { activeSheet = .postAction(post) } }
+                } label: {
+                    Image(systemName: "nosign")
+                        .font(.caption.bold())
+                        .foregroundStyle(.red)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Color.red.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .frame(minWidth: 34, minHeight: 36).contentShape(Rectangle())
+                .transition(.opacity.combined(with: .scale))
+                .accessibilityLabel("Inspect or hide this post")
+            }
+            if let post = activePost, let videoUrl = post.videoUrl, !videoUrl.isEmpty {
+                islandDivider()
+                    .transition(.opacity)
+                Button {
+                    runIslandAction {
+                        Task { await videoDownloader.downloadAndSave(urlString: videoUrl, tweetId: post.id, handle: post.handle, label: post.videoLabel ?? "HD", saveToPhotos: true) }
+                    }
+                } label: {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(.blue)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Color.blue.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .frame(minWidth: 34, minHeight: 36).contentShape(Rectangle())
+                .transition(.opacity.combined(with: .scale))
+                .accessibilityLabel("Download video")
+                .accessibilityIdentifier("downloadVideo.capsule")
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .fixedSize()
+        .frame(height: Self.capsuleSize.height)
+        .background(Capsule().fill(Color.black.opacity(0.5)))
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(isDraggingCapsule ? 0.55 : 0.22), lineWidth: isDraggingCapsule ? 1 : 0.5))
+        .shadow(color: isDraggingCapsule ? Color.white.opacity(0.25) : .black.opacity(0.45), radius: isDraggingCapsule ? 16 : 12, y: 4)
+        .animation(.snappy(duration: 0.2), value: activePost?.videoUrl)
+        .scaleEffect(isDraggingCapsule ? 1.04 : 1.0)
+        .offset(capsuleOffset)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 14)
+                .onChanged { value in
+                    if !isDraggingCapsule {
+                        isDraggingCapsule = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                    let proposed = CGSize(
+                        width: capsuleDragStart.width + value.translation.width,
+                        height: capsuleDragStart.height + value.translation.height
+                    )
+                    capsuleOffset = clampedCapsuleOffset(proposed, in: proxy)
+                }
+                .onEnded { value in
+                    let proposed = CGSize(
+                        width: capsuleDragStart.width + value.translation.width,
+                        height: capsuleDragStart.height + value.translation.height
+                    )
+                    let clamped = clampedCapsuleOffset(proposed, in: proxy)
+                    // PiP-style horizontal edge snap: symmetric 14pt margin on nearest screen edge.
+                    let baseLeft = proxy.size.width - Self.capsuleTrailing - capsuleWidth
+                    let centerX = baseLeft + clamped.width + capsuleWidth / 2
+                    let leftOffset = Self.capsuleTrailing - baseLeft
+                    let rightOffset: CGFloat = 0
+                    let snapped = CGSize(width: centerX < proxy.size.width / 2 ? leftOffset : rightOffset, height: clamped.height)
+                    isDraggingCapsule = false
+                    lastDragEndedAt = Date()
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                        capsuleOffset = snapped
+                        capsuleDragStart = snapped
+                    }
+                    UserDefaults.standard.set(snapped.width, forKey: "xgate.islandOffsetX")
+                    UserDefaults.standard.set(snapped.height, forKey: "xgate.islandOffsetY")
+                }
+        )
+        .padding(.trailing, Self.capsuleTrailing)
+        .padding(.bottom, Self.capsuleBottom)
+        .accessibilityElement(children: .contain)
+        .accessibilityHint("Drag to reposition")
+    }
+
+    @ViewBuilder
+    private var toastOverlay: some View {
+        VStack(spacing: 8) {
+            if let msg = videoDownloader.toastMessage {
+                HStack(spacing: 8) {
+                    if videoDownloader.isDownloading {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: videoDownloader.toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(videoDownloader.toastIsError ? Color.red : Color.green)
+                    }
+                    Text(msg).font(.caption.bold()).foregroundStyle(.white).lineLimit(2)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Color.black.opacity(0.55), in: Capsule())
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .padding(.top, 12)
+    }
+
     private func clampedCapsuleOffset(_ proposed: CGSize, in proxy: GeometryProxy) -> CGSize {
         let baseLeft = proxy.size.width - Self.capsuleTrailing - capsuleWidth
         let baseTop = proxy.size.height - Self.capsuleBottom - Self.capsuleSize.height
         let baseRight = baseLeft + capsuleWidth
         let baseBottom = baseTop + Self.capsuleSize.height
-        let minX = proxy.safeAreaInsets.leading + 8 - baseLeft
-        let maxX = proxy.size.width - proxy.safeAreaInsets.trailing - 8 - baseRight
-        let minY = proxy.safeAreaInsets.top + 8 - baseTop
-        let maxY = proxy.size.height - proxy.safeAreaInsets.bottom - 8 - baseBottom
+        let minX = Self.capsuleTrailing - baseLeft
+        let maxX = proxy.size.width - Self.capsuleTrailing - baseRight
+        let minY = CGFloat(60) - baseTop
+        let maxY = proxy.size.height - 12 - baseBottom
         return CGSize(
             width: min(max(proposed.width, min(minX, maxX)), max(minX, maxX)),
             height: min(max(proposed.height, min(minY, maxY)), max(minY, maxY))

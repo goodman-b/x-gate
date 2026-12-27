@@ -40,19 +40,21 @@ struct XWebView: UIViewRepresentable {
     @Binding var hidePostID: String?
     @Binding var backTrigger: Int
     @Binding var homeTrigger: Int
+    @Binding var selectedPinnedListID: String?
     var onActivePost: (ActivePostContext?) -> Void = { _ in }
+    var onSelectPinnedList: (String?, CGFloat) -> Void = { _, _ in }
     var onQuickBlockPost: (ActivePostContext) -> Void = { _ in }
     var onCanGoBackChange: (Bool) -> Void = { _ in }
     var onExternalLink: (URL) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(settings: settings, telemetry: telemetry, listsManager: listsManager, topicLists: topicLists, slopBrain: slopBrain, videoDownloader: videoDownloader, onExternalLink: onExternalLink,
-                    onActivePost: onActivePost, onQuickBlockPost: onQuickBlockPost, onCanGoBackChange: onCanGoBackChange)
+                    onActivePost: onActivePost, onQuickBlockPost: onQuickBlockPost, onCanGoBackChange: onCanGoBackChange, onSelectPinnedList: onSelectPinnedList)
     }
 
     func currentConfigJSON() -> String {
         let extra = listsManager.aggregatedJSRules()
-        return settings.jsConfigJSON(extraBlockedURLs: extra.blockedURLs, extraCosmeticCSS: extra.cosmeticCSS, extraMutedHandles: extra.mutedHandles, extraMutedKeywords: extra.mutedKeywords)
+        return settings.jsConfigJSON(extraBlockedURLs: extra.blockedURLs, extraCosmeticCSS: extra.cosmeticCSS, extraMutedHandles: extra.mutedHandles, extraMutedKeywords: extra.mutedKeywords, pinnedLists: topicLists.pinnedLists.map { ["id": $0.id, "name": $0.name] })
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -110,6 +112,7 @@ struct XWebView: UIViewRepresentable {
         coordinator.urlObservation = nil
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "xGate")
         uiView.stopLoading()
+        coordinator.stopBackgroundSearch()
         coordinator.closeAllPopups()
     }
 
@@ -157,43 +160,22 @@ struct XWebView: UIViewRepresentable {
             let js = "window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));"
             webView.evaluateJavaScript(js) { _, _ in }
         }
-        if let req = topicLists.pendingSearchRequest, context.coordinator.lastDispatchedSearchId != req.id, context.coordinator.inFlightSearchId != req.id {
-            // Mark synchronously before evaluateJavaScript so concurrent
-            // updateUIView calls never double-dispatch this requestId.
-            context.coordinator.inFlightSearchId = req.id
-            if let reqData = try? JSONEncoder().encode(req.id), let reqJSON = String(data: reqData, encoding: .utf8),
-               let qData = try? JSONEncoder().encode(req.query), let qJSON = String(data: qData, encoding: .utf8),
-               let pData = try? JSONSerialization.data(withJSONObject: req.products), let pJSON = String(data: pData, encoding: .utf8) {
-                let js = "(typeof window.__xgateSearchTopic === \"function\") ? (window.__xgateSearchTopic(\(reqJSON), \(qJSON), \(pJSON), \(req.count)), true) : false"
-                let retryDelays: [Double] = [0.4, 1.0, 2.0]
-                func tryDispatch(_ attemptIndex: Int) {
-                    webView.evaluateJavaScript(js) { result, error in
-                        Task { @MainActor in
-                            if error == nil, (result as? Bool) == true {
-                                context.coordinator.lastDispatchedSearchId = req.id
-                                if context.coordinator.inFlightSearchId == req.id { context.coordinator.inFlightSearchId = nil }
-                            } else if attemptIndex < retryDelays.count,
-                                      context.coordinator.topicLists.pendingSearchRequest?.id == req.id,
-                                      context.coordinator.inFlightSearchId == req.id,
-                                      context.coordinator.lastDispatchedSearchId != req.id {
-                                let delay = retryDelays[attemptIndex]
-                                Task { @MainActor in
-                                    try? await Task.sleep(for: .seconds(delay))
-                                    guard context.coordinator.topicLists.pendingSearchRequest?.id == req.id,
-                                          context.coordinator.inFlightSearchId == req.id,
-                                          context.coordinator.lastDispatchedSearchId != req.id else { return }
-                                    tryDispatch(attemptIndex + 1)
-                                }
-                            } else if context.coordinator.inFlightSearchId == req.id {
-                                context.coordinator.inFlightSearchId = nil
-                            }
-                        }
-                    }
-                }
-                tryDispatch(0)
-            } else if context.coordinator.inFlightSearchId == req.id {
-                context.coordinator.inFlightSearchId = nil
-            }
+        let pinnedKey = topicLists.pinnedLists.map { "\($0.id):\($0.name)" }.joined(separator: ",")
+        if context.coordinator.lastPinnedListsKey != pinnedKey {
+            context.coordinator.lastPinnedListsKey = pinnedKey
+            webView.evaluateJavaScript("window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));") { _, _ in }
+        }
+        if context.coordinator.lastSelectedPinnedListID != selectedPinnedListID {
+            context.coordinator.lastSelectedPinnedListID = selectedPinnedListID
+            let literal: String
+            if let id = selectedPinnedListID, let data = try? JSONEncoder().encode(id), let s = String(data: data, encoding: .utf8) {
+                literal = s
+            } else { literal = "null" }
+            webView.evaluateJavaScript("window.__xgateSetActivePinnedList && window.__xgateSetActivePinnedList(\(literal));") { _, _ in }
+        }
+        if let req = topicLists.pendingSearchRequest, context.coordinator.lastDispatchedSearchId != req.id {
+            context.coordinator.lastDispatchedSearchId = req.id
+            context.coordinator.runBackgroundSearch(req, configJSON: json)
         }
         if let hid = hidePostID {
             DispatchQueue.main.async { self.hidePostID = nil }
@@ -215,7 +197,11 @@ struct XWebView: UIViewRepresentable {
         let onActivePost: (ActivePostContext?) -> Void
         let onQuickBlockPost: (ActivePostContext) -> Void
         let onCanGoBackChange: (Bool) -> Void
+        let onSelectPinnedList: (String?, CGFloat) -> Void
+        var lastPinnedListsKey: String?
+        var lastSelectedPinnedListID: String?? = nil
         weak var webView: WKWebView?
+        var searchWebView: WKWebView?
         var refreshControl: UIRefreshControl?
         var lastBackTrigger = -1
         var lastHomeTrigger = -1
@@ -230,7 +216,7 @@ struct XWebView: UIViewRepresentable {
         var lastDispatchedSearchId: String?
         var inFlightSearchId: String?
         init(settings: FilterSettings, telemetry: TelemetryStore, listsManager: FilterListsManager, topicLists: TopicListsManager, slopBrain: SlopBrain, videoDownloader: VideoDownloader, onExternalLink: @escaping (URL) -> Void,
-             onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void, onCanGoBackChange: @escaping (Bool) -> Void) {
+             onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void, onCanGoBackChange: @escaping (Bool) -> Void, onSelectPinnedList: @escaping (String?, CGFloat) -> Void = { _, _ in }) {
             self.settings = settings
             self.telemetry = telemetry
             self.listsManager = listsManager
@@ -241,6 +227,7 @@ struct XWebView: UIViewRepresentable {
             self.onActivePost = onActivePost
             self.onQuickBlockPost = onQuickBlockPost
             self.onCanGoBackChange = onCanGoBackChange
+            self.onSelectPinnedList = onSelectPinnedList
         }
         func reportCanGoBack(_ value: Bool? = nil) {
             let path = webView?.url?.path ?? ""
@@ -273,6 +260,59 @@ struct XWebView: UIViewRepresentable {
             if let home = URL(string: "https://x.com/home") { webView?.load(URLRequest(url: home)) }
             reportCanGoBack()
         }
+        func runBackgroundSearch(_ req: TopicSearchRequest, configJSON: String) {
+            stopBackgroundSearch()
+            guard let hostView = webView?.superview else { return }
+            var comps = URLComponents(string: "https://x.com/search")
+            comps?.queryItems = [
+                URLQueryItem(name: "q", value: req.query),
+                URLQueryItem(name: "f", value: req.products.contains("Latest") ? "live" : "top")
+            ]
+            guard let url = comps?.url else { return }
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .default()
+            config.defaultWebpagePreferences.allowsContentJavaScript = true
+            let osVersion = UIDevice.current.systemVersion
+            config.applicationNameForUserAgent = "Version/\(osVersion) Mobile/15E148 Safari/604.1"
+            let controller = WKUserContentController()
+            let pendingDict: [String: Any] = [
+                "requestId": req.id,
+                "query": req.query,
+                "startedAt": Int(Date().timeIntervalSince1970 * 1000)
+            ]
+            let pendingJSON = (try? JSONSerialization.data(withJSONObject: pendingDict)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+            let seedScript = "try { window.sessionStorage.setItem('__xgate_pending_search', JSON.stringify(\(pendingJSON))); } catch (_) {}"
+            if let jsURL = Bundle.main.url(forResource: "x-gate-filter", withExtension: "js"),
+               let js = try? String(contentsOf: jsURL, encoding: .utf8) {
+                let script = "\(seedScript)\nwindow.__XGATE_CONFIG__ = \(configJSON);\n\(js)"
+                controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            }
+            let handler = WeakScriptMessageHandler()
+            handler.owner = self
+            controller.add(handler, name: "xGate")
+            config.userContentController = controller
+            let harvester = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+            harvester.alpha = 0.01
+            harvester.isUserInteractionEnabled = false
+            harvester.isAccessibilityElement = false
+            harvester.accessibilityElementsHidden = true
+            if let mainWV = webView {
+                hostView.insertSubview(harvester, belowSubview: mainWV)
+            } else {
+                hostView.addSubview(harvester)
+            }
+            searchWebView = harvester
+            harvester.load(URLRequest(url: url))
+        }
+
+        func stopBackgroundSearch() {
+            guard let harvester = searchWebView else { return }
+            harvester.stopLoading()
+            harvester.configuration.userContentController.removeScriptMessageHandler(forName: "xGate")
+            harvester.removeFromSuperview()
+            searchWebView = nil
+        }
+
         @objc func refresh(_ sender: UIRefreshControl) { webView?.reload() }
 
         private func scoreValue(_ body: [String: Any]) -> Double? {
@@ -336,6 +376,15 @@ struct XWebView: UIViewRepresentable {
                   let host = message.frameInfo.request.url?.host?.lowercased(),
                   host == "x.com" || host.hasSuffix(".x.com") || host == "twitter.com" || host.hasSuffix(".twitter.com") else { return }
             guard let body = message.body as? [String: Any] else { return }
+            if message.webView === searchWebView {
+                if (body["type"] as? String) == "topicSearchResult" {
+                    Task { @MainActor in
+                        topicLists.handleSearchResult(body)
+                        stopBackgroundSearch()
+                    }
+                }
+                return
+            }
             switch body["type"] as? String {
             case "blocked", "xgate-blocked":
                 recordBlockedEvent(body)
@@ -392,6 +441,11 @@ struct XWebView: UIViewRepresentable {
                         )
                     }
                 }
+            case "selectPinnedList":
+                let rawListId = body["listId"] as? String
+                let listId: String? = (rawListId?.isEmpty == true) ? nil : rawListId
+                let tabBarBottom = (body["tabBarBottom"] as? Double).map { CGFloat($0) } ?? (body["tabBarBottom"] as? NSNumber).map { CGFloat($0.doubleValue) } ?? 56
+                onSelectPinnedList(listId, tabBarBottom)
             case "topicSearchResult":
                 Task { @MainActor in topicLists.handleSearchResult(body) }
             case "organicBatch":
@@ -435,7 +489,7 @@ struct XWebView: UIViewRepresentable {
             webView.scrollView.refreshControl?.endRefreshing()
             guard webView === self.webView else { return }
             let extra = listsManager.aggregatedJSRules()
-            let json = settings.jsConfigJSON(extraBlockedURLs: extra.blockedURLs, extraCosmeticCSS: extra.cosmeticCSS, extraMutedHandles: extra.mutedHandles, extraMutedKeywords: extra.mutedKeywords)
+            let json = settings.jsConfigJSON(extraBlockedURLs: extra.blockedURLs, extraCosmeticCSS: extra.cosmeticCSS, extraMutedHandles: extra.mutedHandles, extraMutedKeywords: extra.mutedKeywords, pinnedLists: topicLists.pinnedLists.map { ["id": $0.id, "name": $0.name] })
             lastConfigJSON = json
             lastPushedRevision = listsManager.rulesRevision
             webView.evaluateJavaScript("window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));") { _, _ in }

@@ -158,6 +158,12 @@ final class TelemetryStore: ObservableObject {
         }
     }
 
+    /// Last 500 persisted events (loaded from disk into memory at init / appended
+    /// by `log`), without mutating sync state (`syncedLineCount`, watermarks, counts).
+    func allEventsSnapshot() -> [TelemetryEvent] {
+        Array(events.suffix(500))
+    }
+
     func exportJSONLFile() -> URL? {
         let url = fileManager.temporaryDirectory.appendingPathComponent("XGate-telemetry.jsonl")
         let data = events.reduce(into: Data()) { partial, event in

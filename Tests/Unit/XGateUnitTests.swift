@@ -556,6 +556,44 @@ final class TopicListsAndFilterListsTests: XCTestCase {
         XCTAssertEqual(manager.tweets(for: list.id).first?.id, "pin1")
     }
 
+    func testTimelineAuditorRanksNoisyAccountsAndTracksListMembership() {
+        let settings = FilterSettings()
+        settings.vipHandlesText = "vipvoice"
+        settings.heuristicSlopThreshold = 60
+        let manager = TopicListsManager()
+        let list = manager.createList(name: "Local AI", topic: "Local AI", handles: ["noisyvoice"])
+        defer { manager.deleteList(id: list.id) }
+        func event(handle: String, decision: String, tweetID: String) -> TelemetryEvent {
+            var e = makeTelemetryEvent(tweetID: tweetID, decision: decision)
+            e.handle = handle
+            return e
+        }
+        let events = [
+            event(handle: "noisyvoice", decision: "ai_slop", tweetID: "n1"),
+            event(handle: "noisyvoice", decision: "slop", tweetID: "n2"),
+            event(handle: "noisyvoice", decision: "organic_pass", tweetID: "n3"),
+            event(handle: "cleanvoice", decision: "organic_pass", tweetID: "c1"),
+            event(handle: "cleanvoice", decision: "organic_pass", tweetID: "c2"),
+            event(handle: "cleanvoice", decision: "organic_pass", tweetID: "c3"),
+            event(handle: "cleanvoice", decision: "organic_pass", tweetID: "c4"),
+            event(handle: "vipvoice", decision: "ai_slop", tweetID: "v1"),
+            event(handle: "vipvoice", decision: "ai_slop", tweetID: "v2"),
+        ]
+        let audited = TimelineAuditor.audit(events: events, feedBuffer: [], lists: manager.lists, settings: settings)
+        XCTAssertEqual(audited.first?.handle, "noisyvoice")
+        XCTAssertEqual(audited.first?.verdict, .noisy)
+        XCTAssertEqual(audited.first?.slopCount, 2)
+        XCTAssertEqual(audited.first?.postsSeen, 3)
+        XCTAssertEqual(audited.first?.inListNames, ["Local AI"])
+        XCTAssertEqual(audited.first(where: { $0.handle == "cleanvoice" })?.verdict, .clean)
+        XCTAssertEqual(audited.first(where: { $0.handle == "cleanvoice" })?.postsSeen, 4)
+        XCTAssertNotEqual(audited.first(where: { $0.handle == "vipvoice" })?.verdict, .noisy)
+        XCTAssertTrue(audited.first(where: { $0.handle == "vipvoice" })?.isVIP ?? false)
+        let noisyTweet = NativeFeedTweet(id: "lt1", handle: "noisyvoice", displayName: "Noisy", bio: "", text: "FREE giveaway! Reply and DM me your wallet 🚀 100x", likes: 0, retweets: 0, views: 0, createdAt: "", url: "https://x.com/noisyvoice/status/lt1", videoUrl: nil, videoLabel: nil)
+        let listAudit = TimelineAuditor.auditList(list, tweets: [noisyTweet], settings: settings)
+        XCTAssertEqual(listAudit.first(where: { $0.handle == "noisyvoice" })?.verdict, .noisy)
+    }
+
     func testFormatFollowerCount() {
         XCTAssertEqual(TopicListsManager.formatFollowerCount(0), "0")
         XCTAssertEqual(TopicListsManager.formatFollowerCount(999), "999")

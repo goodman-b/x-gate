@@ -85,12 +85,21 @@ final class XGateUITests: XCTestCase {
         tapTab(app, title: "Lists")
         capture(app, name: "04-lists-follow.png")
 
-        let segmented = app.segmentedControls.buttons["Ad Blocklists"]
-        if segmented.waitForExistence(timeout: 5) {
-            segmented.tap()
-            XCTAssertTrue(waitFor(app.staticTexts["Protection Status"]) || segmented.exists)
-        } else if app.buttons["Ad Blocklists"].waitForExistence(timeout: 5) {
-            app.buttons["Ad Blocklists"].tap()
+        let pruneSegment = app.segmentedControls.buttons["Prune"].exists ? app.segmentedControls.buttons["Prune"] : app.buttons["Prune"].firstMatch
+        if pruneSegment.waitForExistence(timeout: 5) {
+            pruneSegment.tap()
+            XCTAssertTrue(waitFor(app.staticTexts["Timeline Hygiene"], timeout: 5), "Timeline Hygiene card not found in Prune tab")
+        }
+        capture(app, name: "04a-lists-prune.png")
+
+        let blocklistsBtn = app.segmentedControls.buttons["Blocklists"].exists
+            ? app.segmentedControls.buttons["Blocklists"]
+            : (app.segmentedControls.buttons["Ad Blocklists"].exists
+                ? app.segmentedControls.buttons["Ad Blocklists"]
+                : app.buttons["Blocklists"].firstMatch)
+        if blocklistsBtn.waitForExistence(timeout: 5) {
+            blocklistsBtn.tap()
+            XCTAssertTrue(waitFor(app.staticTexts["Protection Status"]) || blocklistsBtn.exists)
         }
         capture(app, name: "04b-lists-adblock.png")
 

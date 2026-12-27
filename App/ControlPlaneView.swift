@@ -766,11 +766,14 @@ struct ControlPlaneView: View {
             VStack(spacing: 14) {
                 Picker("Lists", selection: $listsSegment) {
                     Text("Follow Lists").tag("Follow Lists")
-                    Text("Ad Blocklists").tag("Ad Blocklists")
+                    Text("Prune").tag("Prune")
+                    Text("Blocklists").tag("Ad Blocklists")
                 }
                 .pickerStyle(.segmented)
                 if listsSegment == "Follow Lists" {
                     followListsView
+                } else if listsSegment == "Prune" {
+                    pruneTimelinesView
                 } else {
                     adBlocklistsView
                 }
@@ -943,7 +946,12 @@ struct ControlPlaneView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("pinListButton")
-                .accessibilityLabel(list.isPinned ? "Unpin from top bar" : "Pin to top bar")
+                .accessibilityLabel(list.isPinned ? "Unpin from X top For you | Following bar" : "Pin into X top For you | Following bar")
+                .help(list.isPinned ? "Pinned into X's top For you | Following bar" : "Pin into X's top For you | Following bar")
+                if TimelineAuditor.auditList(list, tweets: topicLists.tweets(for: list.id), settings: settings).contains(where: { $0.verdict == .noisy }) {
+                    Text("Prune").font(.caption2.bold()).foregroundStyle(.red)
+                        .padding(.horizontal, 7).padding(.vertical, 3).background(Color.red.opacity(0.15), in: Capsule())
+                }
                 Button(role: .destructive) { topicLists.deleteList(id: list.id) } label: {
                     Image(systemName: "trash").font(.caption.bold())
                 }
@@ -995,6 +1003,102 @@ struct ControlPlaneView: View {
             }
             .buttonStyle(.bordered)
             .disabled(topicLists.liveFeedURL(for: list) == nil)
+        }
+        .padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
+    }
+
+    @State private var showCleanInPrune = false
+    @State private var pruneRefreshToken = 0
+
+    private var pruneAudit: [AuditedAccount] {
+        let _ = pruneRefreshToken
+        let recent: [TelemetryEvent] = settings.recentEvents.map { event in
+            TelemetryEvent(ts: "", device: "", app_version: "", surface: event.surface,
+                           tweet_id: event.tweetId, handle: event.handle, is_blue: 0, is_reply: 0,
+                           is_repost: 0, has_media: 0, snippet: event.snippet, decision: event.category,
+                           engine: "ui", score: event.score ?? 0, reason: event.reason, latency_ms: 0)
+        }
+        // Merge real persisted TelemetryStore events (apple_ai / heuristic) with
+        // in-memory recent events, deduped by tweet_id + decision.
+        var seen = Set<String>()
+        var events: [TelemetryEvent] = []
+        for event in telemetry.allEventsSnapshot() + recent {
+            if !event.tweet_id.isEmpty {
+                let key = "\(event.tweet_id)|\(event.decision)"
+                guard seen.insert(key).inserted else { continue }
+            }
+            events.append(event)
+        }
+        return TimelineAuditor.audit(events: events, feedBuffer: settings.feedBuffer, lists: topicLists.lists, settings: settings)
+    }
+
+    private var pruneTimelinesView: some View {
+        let audit = pruneAudit
+        let noisy = audit.filter { $0.verdict == .noisy }
+        let watch = audit.filter { $0.verdict == .watch }
+        let clean = audit.filter { $0.verdict == .clean }
+        return VStack(spacing: 14) {
+            CardSection(title: "Timeline Hygiene", icon: "scissors", info: "Reviews accounts from your Following feed and Follow Lists using on-device telemetry & heuristics. Mute locally, prune from a list, or jump straight to their profile to unfollow on X.") {
+                HStack(spacing: 8) {
+                    pruneStat("Noisy", noisy.count, .red)
+                    pruneStat("Watch", watch.count, xgateAmber)
+                    pruneStat("Clean", clean.count, .green)
+                    Spacer()
+                    Button("Refresh Audit") { pruneRefreshToken += 1 }.buttonStyle(.bordered)
+                }
+                if audit.isEmpty {
+                    Text("Scroll your Following or For You feed to analyze accounts locally.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(noisy + watch) { account in pruneAccountRow(account) }
+                    Toggle("Show Clean high-signal accounts", isOn: $showCleanInPrune)
+                    if showCleanInPrune { ForEach(clean) { account in pruneAccountRow(account) } }
+                }
+            }
+        }
+    }
+
+    private func pruneStat(_ label: String, _ count: Int, _ tint: Color) -> some View {
+        VStack(spacing: 2) {
+            Text("\(count)").font(.headline.bold()).foregroundStyle(.white).monospacedDigit()
+            Text(label).font(.caption2.bold()).foregroundStyle(tint)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 8)
+        .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func pruneAccountRow(_ account: AuditedAccount) -> some View {
+        let badge: String = account.verdict == .clean ? "Clean · \(account.postsSeen) post\(account.postsSeen == 1 ? "" : "s")" : "\(account.slopCount)/\(account.postsSeen) slop"
+        let tint: Color = account.verdict == .noisy ? .red : account.verdict == .watch ? xgateAmber : .green
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("@\(account.handle)").font(.subheadline.bold()).foregroundStyle(.white)
+                Text(badge).font(.caption2.bold()).foregroundStyle(tint)
+                    .padding(.horizontal, 7).padding(.vertical, 3).background(tint.opacity(0.15), in: Capsule())
+                if account.isMuted { Text("Muted").font(.caption2.bold()).foregroundStyle(.secondary) }
+                if account.isVIP { Text("VIP").font(.caption2.bold()).foregroundStyle(.green) }
+                Spacer()
+            }
+            if !account.topReasons.isEmpty { Text(account.topReasons.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary) }
+            if !account.inListNames.isEmpty { Text("In: \(account.inListNames.joined(separator: ", "))").font(.caption).foregroundStyle(.teal) }
+            if !account.sampleSnippet.isEmpty { Text(account.sampleSnippet).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button("Mute") { settings.muteAuthor(account.handle) }.buttonStyle(.bordered).font(.caption.bold())
+                    Button("Unfollow") { if let url = URL(string: "https://x.com/\(account.handle)") { onOpenURL(url) }; dismiss() }.buttonStyle(.bordered).font(.caption.bold())
+                    if !account.inListIDs.isEmpty {
+                        Button("Prune") { for id in account.inListIDs { topicLists.removeHandle(account.handle, from: id) } }.buttonStyle(.bordered).font(.caption.bold())
+                    }
+                    Button("VIP") { settings.addVIP(account.handle) }.buttonStyle(.bordered).font(.caption.bold())
+                    if account.verdict == .clean {
+                        Menu {
+                            ForEach(topicLists.lists) { list in Button(list.name) { topicLists.addHandle(account.handle, to: list.id) } }
+                            Divider()
+                            Button("+ New list") { _ = topicLists.createList(name: "High Signal", topic: "", handles: [account.handle]) }
+                        } label: { Text("+ Add to List").font(.caption.bold()) }.buttonStyle(.borderedProminent)
+                    }
+                }
+            }
         }
         .padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))

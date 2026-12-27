@@ -44,14 +44,15 @@ The `Auto` chain falls through in order, using the first engine that can answer:
 - Tap the in-feed **`↓`** button on any video post to save the highest available MP4 to Photos (or the Share Sheet if Photos access is denied) — one tap, no browser, no watermark.
 - `Save Video` is also inside the `PostActionSheet` (via the `⊘` button) for posts where the in-feed button isn't handy.
 
-### Curated Topic Follow Lists (v2.6.1)
+### Pinned Topic Follow Lists & Timeline Hygiene (`v2.10`)
 
-- **Discover** high-signal accounts by topic from collected posts — one tap adds them to a follow list.
-- Open a 1-tap chronological live feed per list via a `(from:...)` search, so you see only those accounts, latest first.
+- **Discover** high-signal accounts by topic directly from live X search, save them as a Follow List, and **pin them right into X's native top `[ For you | Following | … ]` tab bar** for instant 1-tap switching to clean, ad-free chronological timelines.
+- **Prune (`Lists → Prune`)** audits your existing `Following`, `For you`, and Follow Lists using on-device telemetry & heuristics — surfacing noisy/slop accounts with 1-tap **Mute**, **Unfollow**, **Prune from List**, **VIP**, or promote clean accounts into a list.
 
-### Floating Pill `‹ Back` / `Home` Escape (v2.6.1)
+### Floating Island Primary Navigation (`v2.10`)
 
-- The floating `‹ Back` pill hides on the main Home feed (no popups) and appears as soon as you navigate away; `Home` always returns to the top-level feed.
+- A draggable, edge-snapping PiP-style **Floating Island** with haptics, drag-guard (zero accidental clicks while moving it), and remembered screen position across launches.
+- Instant 1-tap jump to **`‹ Back`** (long-press → Home), **`🛡️ Live`** (filters & live block counter), **`📋 Lists`** (Follow Lists & Prune), **`✨ AI Brain`**, plus contextual **`⊘`** quick-block and **`↓`** HD video download when viewing a post.
 
 ### AI Curated Digest Tab
 
