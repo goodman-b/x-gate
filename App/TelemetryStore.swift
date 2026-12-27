@@ -56,6 +56,7 @@ struct TelemetrySummary: Codable, Sendable {
 
 @MainActor
 final class TelemetryStore: ObservableObject {
+    static let shared = TelemetryStore()
     @Published var totalStoredCount: Int = 0
     @Published var unsyncedCount: Int = 0
     @Published var lastSyncStatus: String = "Local only"

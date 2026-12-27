@@ -157,30 +157,42 @@ struct XWebView: UIViewRepresentable {
             let js = "window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));"
             webView.evaluateJavaScript(js) { _, _ in }
         }
-        if let req = topicLists.pendingSearchRequest, context.coordinator.lastDispatchedSearchId != req.id {
+        if let req = topicLists.pendingSearchRequest, context.coordinator.lastDispatchedSearchId != req.id, context.coordinator.inFlightSearchId != req.id {
+            // Mark synchronously before evaluateJavaScript so concurrent
+            // updateUIView calls never double-dispatch this requestId.
+            context.coordinator.inFlightSearchId = req.id
             if let reqData = try? JSONEncoder().encode(req.id), let reqJSON = String(data: reqData, encoding: .utf8),
                let qData = try? JSONEncoder().encode(req.query), let qJSON = String(data: qData, encoding: .utf8),
                let pData = try? JSONSerialization.data(withJSONObject: req.products), let pJSON = String(data: pData, encoding: .utf8) {
                 let js = "(typeof window.__xgateSearchTopic === \"function\") ? (window.__xgateSearchTopic(\(reqJSON), \(qJSON), \(pJSON), \(req.count)), true) : false"
-                webView.evaluateJavaScript(js) { result, error in
-                    Task { @MainActor in
-                        if error == nil, (result as? Bool) == true {
-                            context.coordinator.lastDispatchedSearchId = req.id
-                        } else if context.coordinator.topicLists.pendingSearchRequest?.id == req.id, context.coordinator.lastDispatchedSearchId != req.id {
-                            Task { @MainActor in
-                                try? await Task.sleep(for: .nanoseconds(600_000_000))
-                                guard context.coordinator.topicLists.pendingSearchRequest?.id == req.id, context.coordinator.lastDispatchedSearchId != req.id else { return }
-                                webView.evaluateJavaScript(js) { retryResult, retryError in
-                                    Task { @MainActor in
-                                        if retryError == nil, (retryResult as? Bool) == true {
-                                            context.coordinator.lastDispatchedSearchId = req.id
-                                        }
-                                    }
+                let retryDelays: [Double] = [0.4, 1.0, 2.0]
+                func tryDispatch(_ attemptIndex: Int) {
+                    webView.evaluateJavaScript(js) { result, error in
+                        Task { @MainActor in
+                            if error == nil, (result as? Bool) == true {
+                                context.coordinator.lastDispatchedSearchId = req.id
+                                if context.coordinator.inFlightSearchId == req.id { context.coordinator.inFlightSearchId = nil }
+                            } else if attemptIndex < retryDelays.count,
+                                      context.coordinator.topicLists.pendingSearchRequest?.id == req.id,
+                                      context.coordinator.inFlightSearchId == req.id,
+                                      context.coordinator.lastDispatchedSearchId != req.id {
+                                let delay = retryDelays[attemptIndex]
+                                Task { @MainActor in
+                                    try? await Task.sleep(for: .seconds(delay))
+                                    guard context.coordinator.topicLists.pendingSearchRequest?.id == req.id,
+                                          context.coordinator.inFlightSearchId == req.id,
+                                          context.coordinator.lastDispatchedSearchId != req.id else { return }
+                                    tryDispatch(attemptIndex + 1)
                                 }
+                            } else if context.coordinator.inFlightSearchId == req.id {
+                                context.coordinator.inFlightSearchId = nil
                             }
                         }
                     }
                 }
+                tryDispatch(0)
+            } else if context.coordinator.inFlightSearchId == req.id {
+                context.coordinator.inFlightSearchId = nil
             }
         }
         if let hid = hidePostID {
@@ -216,6 +228,7 @@ struct XWebView: UIViewRepresentable {
         var urlObservation: NSKeyValueObservation?
         var lastNavigateTarget: URL?
         var lastDispatchedSearchId: String?
+        var inFlightSearchId: String?
         init(settings: FilterSettings, telemetry: TelemetryStore, listsManager: FilterListsManager, topicLists: TopicListsManager, slopBrain: SlopBrain, videoDownloader: VideoDownloader, onExternalLink: @escaping (URL) -> Void,
              onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void, onCanGoBackChange: @escaping (Bool) -> Void) {
             self.settings = settings

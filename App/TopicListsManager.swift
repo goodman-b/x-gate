@@ -118,6 +118,7 @@ private struct SearchUserPayload: Decodable {
     let bio: String?
     let followers: Int?
     let verified: Bool?
+    let source: String?
     let sampleTweets: [SearchTweetPayload]?
 }
 private struct SearchTweetPayload: Decodable {
@@ -326,7 +327,7 @@ final class TopicListsManager: ObservableObject {
     private func scheduleSearchTimeout(for req: TopicSearchRequest, settings: FilterSettings?) {
         searchTimeoutTask?.cancel()
         searchTimeoutTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(12))
+            try? await Task.sleep(for: .seconds(18))
             guard !Task.isCancelled, let self, self.pendingSearchRequest?.id == req.id else { return }
             if req.isNativeFeed {
                 self.isLoadingNativeFeed = false
@@ -355,8 +356,13 @@ final class TopicListsManager: ObservableObject {
         let status = body["status"] as? Int ?? 0
         let error = body["error"] as? String
         guard ok, status == 0 || (200..<300).contains(status) else {
-            if req.isNativeFeed { isLoadingNativeFeed = false; nativeFeedError = error ?? "Search failed (HTTP \(status)). Sign in to x.com to search live X accounts." }
-            else { isSearchingTopic = false; searchError = error ?? "Search failed (HTTP \(status)). Sign in to x.com to search live X accounts." }
+            let message: String
+            if status != 0, let error, !error.isEmpty { message = "X Search HTTP \(status): \(error)" }
+            else if status != 0 { message = "X Search HTTP \(status)" }
+            else { message = error ?? "Search failed. Sign in to x.com to search live X accounts." }
+            if req.isNativeFeed { isLoadingNativeFeed = false; nativeFeedError = message }
+            else { isSearchingTopic = false; searchError = message }
+            logDiscover(decision: "discover_err", reason: message, query: req.query)
             return
         }
         let users = decodeArray(SearchUserPayload.self, from: body["users"])
@@ -364,13 +370,14 @@ final class TopicListsManager: ObservableObject {
         let feedTweets = tweets.compactMap { Self.nativeTweet(from: $0) }
         if req.isNativeFeed {
             isLoadingNativeFeed = false; nativeFeedTweets = feedTweets; nativeFeedError = feedTweets.isEmpty ? "No recent posts from these accounts." : nil
+            logDiscover(decision: feedTweets.isEmpty ? "discover_err" : "discover_ok", reason: "native feed: \(feedTweets.count) posts", query: req.query)
             return
         }
         isSearchingTopic = false
         // Merge tweet authors not present as People users.
         var byHandle: [String: SearchUserPayload] = [:]
         for u in users { if let h = u.handle, !h.isEmpty { byHandle[TopicFollowList.normalize(h)] = u } }
-        for t in tweets { let h = TopicFollowList.normalize(t.handle ?? ""); if !h.isEmpty, byHandle[h] == nil { byHandle[h] = SearchUserPayload(handle: t.handle, name: t.name, bio: t.bio, followers: t.followers, verified: nil, sampleTweets: [t]) } }
+        for t in tweets { let h = TopicFollowList.normalize(t.handle ?? ""); if !h.isEmpty, byHandle[h] == nil { byHandle[h] = SearchUserPayload(handle: t.handle, name: t.name, bio: t.bio, followers: t.followers, verified: nil, source: nil, sampleTweets: [t]) } }
         let keywords = Self.topicKeywords(for: req.query)
         var candidates: [DiscoveredAccount] = []
         for (handle, u) in byHandle {
@@ -378,8 +385,11 @@ final class TopicListsManager: ObservableObject {
             let samples = (u.sampleTweets ?? []).compactMap { Self.nativeTweet(from: $0) } + feedTweets.filter { TopicFollowList.normalize($0.handle) == handle }.prefix(3)
             let hay = ([u.name ?? "", u.bio ?? "", handle] + samples.map(\.text)).joined(separator: " ").lowercased()
             let matched = keywords.filter { Self.containsKeyword($0, in: hay) }
-            guard !keywords.isEmpty ? !matched.isEmpty : true else { continue } // honest empty state: no unrelated filler
-            let score = Double(matched.count) * 5 + min(3.0, log10(Double(max(u.followers ?? 0, 0)) + 1)) + min(2.0, Double(samples.count))
+            let isPeople = u.source?.lowercased() == "people"
+            // Keep X's own People candidates even without a literal keyword hit;
+            // only unrelated (non-People, unmatched) buffer filler is dropped.
+            guard !keywords.isEmpty ? (!matched.isEmpty || isPeople) : true else { continue }
+            let score = Double(matched.count) * 5 + min(3.0, log10(Double(max(u.followers ?? 0, 0)) + 1)) + min(2.0, Double(samples.count)) + (isPeople ? 0.5 : 0)
             candidates.append(DiscoveredAccount(handle: handle, displayName: u.name ?? handle, bio: u.bio ?? "", followers: u.followers ?? 0, verified: u.verified ?? false, sampleTweets: Array(samples.prefix(3)), whyFollow: Self.heuristicWhy(handle: handle, matched: matched, bio: u.bio ?? "", query: req.query), score: score))
         }
         candidates.sort { $0.score != $1.score ? $0.score > $1.score : $0.handle < $1.handle }
@@ -391,6 +401,7 @@ final class TopicListsManager: ObservableObject {
             AccountSuggestion(handle: candidate.handle, displayName: candidate.displayName, bio: candidate.bio, sampleText: candidate.sampleTweets.first?.text ?? "", sampleURL: candidate.sampleTweets.first?.url ?? "", organicCount: candidate.sampleTweets.count, matchedTerms: keywords.filter { kw in Self.containsKeyword(kw, in: (candidate.bio + " " + candidate.displayName).lowercased()) }, signalScore: candidate.score)
         }
         if top.isEmpty { searchError = "No accounts matched “\(req.query)” — try adding a keyword, e.g. \"\(req.query) GPU\" or \"\(req.query) benchmarks\"." }
+        logDiscover(decision: top.isEmpty ? "discover_err" : "discover_ok", reason: top.isEmpty ? searchError ?? "no accounts matched" : "\(top.count) accounts for \(req.query)", query: req.query)
         // BYO ranking is best-effort and async: refresh only if this
         // search is still the active one when it completes.
         if let settings = lastSearchSettings, Self.byoConfigured(settings) {
@@ -405,6 +416,25 @@ final class TopicListsManager: ObservableObject {
                 }
             }
         }
+    }
+
+    private func logDiscover(decision: String, reason: String, query: String) {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+        TelemetryStore.shared.log(TelemetryEvent(
+            ts: formatter.string(from: Date()),
+            device: TelemetryStore.deviceModelIdentifier(),
+            app_version: build.map { "\(version) (\($0))" } ?? version,
+            surface: "discover", tweet_id: "", handle: "",
+            is_blue: 0, is_reply: 0, is_repost: 0, has_media: 0,
+            snippet: "", decision: decision, engine: "discover",
+            score: 0, reason: reason, latency_ms: 0
+        ), settings: lastSearchSettings ?? FilterSettings())
     }
 
     private func decodeArray<T: Decodable>(_ type: T.Type, from value: Any?) -> [T] {

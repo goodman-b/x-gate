@@ -6,7 +6,7 @@ private let xgateAmber = Color(red: 1.0, green: 0.65, blue: 0.0)
 
 struct ContentView: View {
     @StateObject private var settings = FilterSettings()
-    @StateObject private var telemetry = TelemetryStore()
+    @ObservedObject private var telemetry = TelemetryStore.shared
     @StateObject private var slopBrain = SlopBrain()
     @StateObject private var feedCurator = FeedCurator()
     @StateObject private var listsManager = FilterListsManager()

@@ -359,6 +359,7 @@
   var organicMetadataMap = new Map();
   var hiddenIdSet = new Set();
   var videoMediaMap = new Map();
+  var pendingNativeSearch = null;
   function capMap(m) { while (m.size > 2000) { var k = m.keys().next().value; if (k === undefined) break; m.delete(k); } }
   function capSet(s) { while (s.size > 2000) { var v = s.values().next().value; if (v === undefined) break; s.delete(v); } }
   function parseVideoResolution(url) {
@@ -414,6 +415,7 @@
         if (existing && !existing.isGif && m.type !== "animated_gif" && Number(r.best.bitrate || 0) < Number(existing.bitrate || 0)) return;
         videoMediaMap.set(String(tweetId), { url: r.best.url, bitrate: r.best.bitrate || 0, label: parseVideoResolution(r.best.url).label, isGif: m.type === "animated_gif" });
         if (videoMediaMap.size > 500) { var firstKey = videoMediaMap.keys().next().value; if (firstKey !== undefined) videoMediaMap.delete(firstKey); }
+        try { if (typeof syncActivePost === "function") syncActivePost(); } catch (_) {}
       }
       if (r.selected && m.type === "video" && isAllowedVideoURL(r.selected.url)) m.video_info.variants = [r.selected];
     });
@@ -576,11 +578,16 @@
     return top.concat(tweets, others, bottom);
   }
   function filterGraphQLPayload(data, cfgOverride, options) {
+    if (typeof data === "string") { var _urlFirst = data; var _realData = cfgOverride; var _cfg = options; data = _realData; cfgOverride = _cfg; options = { url: _urlFirst }; }
     var cfg = getConfig(cfgOverride);
     var url = "";
     if (typeof options === "string") url = options;
     else if (isObj(options) && options.url) url = String(options.url);
     else if (isObj(cfgOverride) && cfgOverride.url) url = String(cfgOverride.url);
+    if (pendingNativeSearch && (Date.now() - pendingNativeSearch.startedAt < 15000) && /SearchTimeline/i.test(url)) {
+      try { var _parsed = parseSearchTimeline(data); var _msg = { type: "topicSearchResult", requestId: pendingNativeSearch.requestId, query: pendingNativeSearch.query, ok: true, status: 200, users: _parsed.users, tweets: _parsed.tweets }; postMessage(_msg); try { var _w = typeof window !== "undefined" ? window : undefined; if (_w && _w.webkit && _w.webkit.messageHandlers && _w.webkit.messageHandlers.xgate && _w.webkit.messageHandlers.xgate !== _w.webkit.messageHandlers.xGate) _w.webkit.messageHandlers.xgate.postMessage(_msg); } catch (_) {} } catch (_) {}
+      pendingNativeSearch = null;
+    }
     if (cfg.enabled === false) return { filtered: data, data: data, removedCount: 0, events: [], organicBatch: [] };
     var surface = detectSurface(url, currentPathname());
     var removedIds = new Set();
@@ -680,13 +687,13 @@
   var PUBLIC_WEB_BEARER = "AAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
   function parseSearchTimeline(data) {
     var users = [], tweets = [], seenUsers = {}, seenTweets = {}, seenEntries = new Set();
-    function addUser(rawUser) {
+    function addUser(rawUser, source) {
       if (!isObj(rawUser)) return null;
       var pu = parseUser(rawUser);
       if (!pu.handle) return null;
       var key = pu.handle.toLowerCase();
-      if (seenUsers[key]) return seenUsers[key];
-      var u = { handle: pu.handle, name: pu.name, bio: pu.bio, followers: pu.followers, verified: pu.verified, avatar: pu.avatar, sampleTweets: [] };
+      if (seenUsers[key]) { if (source === "people" && seenUsers[key].source !== "people") seenUsers[key].source = "people"; return seenUsers[key]; }
+      var u = { handle: pu.handle, name: pu.name, bio: pu.bio, followers: pu.followers, verified: pu.verified, avatar: pu.avatar, sampleTweets: [], source: source || "top" };
       seenUsers[key] = u; users.push(u); return u;
     }
     function addTweet(t) {
@@ -703,11 +710,11 @@
       seenEntries.add(e);
       if (isPromotedEntry(e, getConfig())) return;
       var ic = isObj(e.content) && isObj(e.content.itemContent) ? e.content.itemContent : null;
-      if (ic && (ic.__typename === "TimelineUser" || ic.__typename === "TimelineUserCell")) { addUser(findUserResult(ic, 0) || findUserResult(e, 0)); return; }
+      if (ic && (ic.__typename === "TimelineUser" || ic.__typename === "TimelineUserCell")) { addUser(findUserResult(ic, 0) || findUserResult(e, 0), "people"); return; }
       var t = extractTweet(e);
-      if (t) { addUser(isObj(t.result) && findUserResult(t.result, 0) ? findUserResult(t.result, 0) : null); addTweet(t); return; }
+      if (t) { addUser(isObj(t.result) && findUserResult(t.result, 0) ? findUserResult(t.result, 0) : null, "top"); addTweet(t); return; }
       var u = findUserResult(e, 0);
-      if (u) addUser(u);
+      if (u) addUser(u, "top");
     }
     (function traverse(node) {
       if (Array.isArray(node)) { node.forEach(function (el) { if (isObj(el) && entryIdOf(el)) processEntry(el); traverse(el); }); return; }
@@ -843,12 +850,15 @@
       if (cfg.enabled === false || cfg.showVideoDownloadButton === false) { document.querySelectorAll('[data-xgate-dl-btn]').forEach(function (b) { b.remove(); }); return; }
       document.querySelectorAll('article[data-testid="tweet"]').forEach(function (art) {
         var post = postContextFromArticle(art);
+        if (!post && art.querySelectorAll) {
+          try { var allLinks = art.querySelectorAll('a[href*="/status/"]'); for (var li = 0; li < allLinks.length; li++) { var lh = allLinks[li].getAttribute ? allLinks[li].getAttribute("href") || "" : (allLinks[li].href || ""); var lm = /\/([^\/]+)\/status\/(\d+)/.exec(lh); if (lm) { post = { id: lm[2], handle: safeDecodeComponent(lm[1]), text: "" }; break; } } } catch (_) {}
+        }
         if (!post) return;
         var info = videoMediaMap.get(post.id) || findArticleVideoFallback(art);
         if (!info) return;
-        var caret = art.querySelector('[data-testid="caret"]');
-        var parent = caret && caret.parentNode;
-        if (!caret || !parent || !parent.appendChild) return;
+        var group = null; try { group = art.querySelector && art.querySelector("[role='group']"); } catch (_) {}
+        var parent = group && group.appendChild ? group : null;
+        if (!parent) { var caret = art.querySelector('[data-testid="caret"]'); parent = caret && caret.parentNode; if (!caret || !parent || !parent.appendChild) return; }
         var existingDl = art.querySelector && art.querySelector('[data-xgate-dl-btn]');
         if (existingDl && existingDl.parentNode === parent) return;
         if (parent.querySelector && parent.querySelector('[data-xgate-dl-btn]')) return;
@@ -858,14 +868,20 @@
         button.setAttribute("aria-label", "Download video");
         button.setAttribute("title", "Download video" + (info.label ? " (" + info.label + ")" : ""));
         button.textContent = "↓";
-        button.style.cssText = "position:absolute;right:60px;top:50%;transform:translateY(-50%);width:28px;height:28px;min-width:28px;min-height:28px;padding:0;margin:0;border:1px solid rgba(88, 166, 255, 0.45);border-radius:999px;background:rgba(29, 155, 240, 0.14);color:rgba(88, 166, 255, 0.96);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:10;opacity:0.95;vertical-align:middle;font-size:14px;line-height:1;";
-        var position = window.getComputedStyle ? window.getComputedStyle(parent).position : parent.style.position;
-        if (!position || position === "static") parent.style.position = "relative";
+        if (parent === group) {
+          button.style.cssText = "position:relative;margin-left:6px;flex:0 0 auto;width:28px;height:28px;min-width:28px;min-height:28px;padding:0;border:1px solid rgba(88, 166, 255, 0.45);border-radius:999px;background:rgba(29, 155, 240, 0.14);color:rgba(88, 166, 255, 0.96);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:10;opacity:0.95;vertical-align:middle;font-size:14px;line-height:1;";
+        } else {
+          button.style.cssText = "position:absolute;right:60px;top:50%;transform:translateY(-50%);width:28px;height:28px;min-width:28px;min-height:28px;padding:0;margin:0;border:1px solid rgba(88, 166, 255, 0.45);border-radius:999px;background:rgba(29, 155, 240, 0.14);color:rgba(88, 166, 255, 0.96);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:10;opacity:0.95;vertical-align:middle;font-size:14px;line-height:1;";
+          var position = window.getComputedStyle ? window.getComputedStyle(parent).position : parent.style.position;
+          if (!position || position === "static") parent.style.position = "relative";
+        }
         ["touchstart", "pointerdown", "pointerup", "mousedown", "mouseup"].forEach(function (type) {
           button.addEventListener(type, function (e) { e.stopPropagation(); e.stopImmediatePropagation(); });
         });
+        var lastDownloadAt = 0;
         function doDownload(e) {
           if (e) { e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); }
+          var now = Date.now(); if (now - lastDownloadAt < 400) return; lastDownloadAt = now;
           var fresh = videoMediaMap.get(post.id) || findArticleVideoFallback(art);
           if (!fresh) return;
           postMessage({ type: "downloadVideo", tweetId: post.id, url: fresh.url, label: fresh.label, handle: post.handle, isGif: !!fresh.isGif });
@@ -937,6 +953,45 @@
     } catch (_) {}
     return null;
   }
+  function videoSrcOfElement(v) {
+    var src = v.currentSrc || "";
+    if (!src && v.getAttribute) { try { src = v.getAttribute("src") || ""; } catch (_) {} }
+    if (!src && typeof v.src === "string") src = v.src;
+    if (!src && v.querySelectorAll) { try { var ss = v.querySelectorAll("source"); for (var i = 0; i < ss.length; i++) { var s = ss[i].getAttribute ? ss[i].getAttribute("src") || "" : ""; if (s) { src = s; break; } } } catch (_) {} }
+    return src;
+  }
+  function videoInfoFromSrc(src) { return /^https:\/\/video\.twimg\.com\//.test(src || "") && /\.mp4(\?|$)/.test(src || "") ? { url: src, label: parseVideoResolution(src).label, isGif: false } : null; }
+  function collectVideoElements() {
+    var seen = [], out = [];
+    function addList(list) { if (!list) return; for (var i = 0; i < list.length; i++) { if (list[i] && seen.indexOf(list[i]) < 0) { seen.push(list[i]); out.push(list[i]); } } }
+    try { if (typeof document !== "undefined" && document.querySelectorAll) { addList(document.querySelectorAll("video")); addList(document.querySelectorAll('[role="dialog"] video')); addList(document.querySelectorAll('[data-testid="videoPlayer"] video')); } } catch (_) {}
+    return out;
+  }
+  function findPlayingOrModalVideo() {
+    var vids = collectVideoElements(); if (!vids.length) return null;
+    for (var i = 0; i < vids.length; i++) { var v = vids[i]; if (v && !v.paused && !v.ended && v.readyState >= 2) return v; }
+    for (var j = 0; j < vids.length; j++) { var mv = vids[j]; if (!mv) continue; var inModal = false; try { inModal = !!(mv.closest && (mv.closest('[role="dialog"]') || mv.closest('[data-testid="videoPlayer"]'))); } catch (_) {} if (inModal && mv.readyState >= 2) return mv; }
+    return null;
+  }
+  function resolvePlayingVideo(v) {
+    if (!v) return null;
+    try {
+      if (v.closest) { var art = v.closest('article[data-testid="tweet"]') || v.closest("article"); if (art) { var pc = postContextFromArticle(art); if (pc && pc.id) { var info = videoMediaMap.get(pc.id) || (pc.videoUrl ? { url: pc.videoUrl, label: pc.videoLabel || "" } : null) || findArticleVideoFallback(art); if (info) return { id: pc.id, handle: pc.handle || "", text: pc.text || "", info: info }; } } }
+      var container = null; try { container = v.closest && (v.closest('[role="dialog"]') || v.closest('[data-testid="videoPlayer"]')); } catch (_) {}
+      var scope = container || (v.parentNode || null);
+      if (scope && scope.querySelectorAll) { var links = scope.querySelectorAll('a[href*="/status/"]'); for (var i = 0; i < links.length; i++) { var href = links[i].getAttribute ? links[i].getAttribute("href") || "" : (links[i].href || ""); var m = /\/([^\/]+)\/status\/(\d+)/.exec(href); if (m) { var info2 = videoMediaMap.get(m[2]); if (info2) return { id: m[2], handle: safeDecodeComponent(m[1]), text: "", info: info2 }; } } }
+    } catch (_) {}
+    var direct = videoInfoFromSrc(videoSrcOfElement(v)); if (direct) { try { if (v.closest) { var a2 = v.closest('article[data-testid="tweet"]') || v.closest("article"); if (a2) { var pc2 = postContextFromArticle(a2); if (pc2 && pc2.id) return { id: pc2.id, handle: pc2.handle || "", text: pc2.text || "", info: direct }; } } } catch (_) {} }
+    return direct ? { id: "", handle: "", text: "", info: direct } : null;
+  }
+  function emitActivePost(id, handle, text, avinfo) {
+    var videoUrl = avinfo ? avinfo.url : "";
+    if (!lastActivePostMissing && id === lastActivePostID && text === lastActivePostText && videoUrl === lastActivePostVideo) return;
+    var activePost = { id: id, tweetId: id, handle: handle, text: text, snippet: text.slice(0, 80), url: typeof window !== "undefined" && window.location ? window.location.href : "" };
+    if (avinfo) { activePost.videoUrl = avinfo.url; activePost.videoLabel = avinfo.label; activePost.videoResolution = avinfo.label; }
+    postMessage({ type: "activePost", post: activePost });
+    lastActivePostID = id; lastActivePostText = text; lastActivePostVideo = videoUrl; lastActivePostMissing = false;
+  }
   function syncActivePost() {
     try {
       if (typeof window === "undefined" || !window.location) return;
@@ -945,6 +1000,15 @@
       var bare = match ? null : /\/status\/(\d+)/.exec(pathname);
       if (bare) match = [bare[0], "", bare[1]];
       if (!match) {
+        var playing = findPlayingOrModalVideo();
+        var resolved = playing ? resolvePlayingVideo(playing) : null;
+        if (resolved && resolved.info) {
+          var fallbackId = resolved.id || "video";
+          var meta2 = organicMetadataMap.get(fallbackId);
+          var text2 = String(resolved.text || (meta2 && meta2.text) || "").trim();
+          emitActivePost(fallbackId, resolved.handle || (meta2 && meta2.handle) || "", text2, resolved.info);
+          return;
+        }
         if (!lastActivePostMissing) postMessage({ type: "activePost", post: null });
         lastActivePostID = ""; lastActivePostText = ""; lastActivePostVideo = ""; lastActivePostMissing = true;
         return;
@@ -960,12 +1024,7 @@
         }
       }
       var avinfo = videoMediaMap.get(id) || findDocumentVideoFallback(id);
-      var videoUrl = avinfo ? avinfo.url : "";
-      if (!lastActivePostMissing && id === lastActivePostID && text === lastActivePostText && videoUrl === lastActivePostVideo) return;
-      var activePost = { id: id, tweetId: id, handle: handle, text: text, snippet: text.slice(0, 80), url: window.location.href };
-      if (avinfo) { activePost.videoUrl = avinfo.url; activePost.videoLabel = avinfo.label; activePost.videoResolution = avinfo.label; }
-      postMessage({ type: "activePost", post: activePost });
-      lastActivePostID = id; lastActivePostText = text; lastActivePostVideo = videoUrl; lastActivePostMissing = false;
+      emitActivePost(id, handle, text, avinfo);
     } catch (_) {}
   }
   function startActivePostTracking() {
@@ -983,9 +1042,10 @@
     }
     hookHistory("pushState"); hookHistory("replaceState");
     if (window.addEventListener) window.addEventListener("popstate", syncActivePost);
+    try { if (typeof document !== "undefined" && document.addEventListener) { document.addEventListener("play", syncActivePost, true); document.addEventListener("playing", syncActivePost, true); document.addEventListener("loadedmetadata", syncActivePost, true); } } catch (_) {}
     if (typeof window.setInterval === "function") window.setInterval(syncActivePost, 600);
   }
-  var api = { parseVideoResolution: parseVideoResolution, selectVideoVariant: selectVideoVariant, processTweetVideoMedia: processTweetVideoMedia, findArticleVideoFallback: findArticleVideoFallback, parseUser: parseUser, unwrapTweetResult: unwrapTweetResult, parseSearchTimeline: parseSearchTimeline, PUBLIC_WEB_BEARER: PUBLIC_WEB_BEARER, findDocumentVideoFallback: findDocumentVideoFallback, syncActivePost: syncActivePost, extractTweetText: extractTweetText, meaningfulTextLength: meaningfulTextLength, isOrganicWorthy: isOrganicWorthy, videoMediaMap: videoMediaMap, annotateArticles: typeof annotateArticles !== "undefined" ? annotateArticles : null, extractPostContext: typeof postContextFromArticle !== "undefined" ? postContextFromArticle : null, applyVideoDownloadButtons: typeof applyVideoDownloadButtons !== "undefined" ? applyVideoDownloadButtons : null, isTelemetryURL: isTelemetryURL, isExtraBlockedURL: isExtraBlockedURL, filterGraphQLPayload: filterGraphQLPayload, detectSurface: detectSurface, isGraphQLOrTimeline: isGraphQLOrTimeline, isPromotedEntry: isPromotedEntry, isClutterEntry: isClutterEntry, matchesSlop: matchesSlop, getConfig: getConfig, DEFAULT_CONFIG: DEFAULT_CONFIG, scoreSlop: scoreSlop, isMuted: isMuted, containsWholeWord: containsWholeWord, isValidRegex: isValidRegex, foldText: foldText, MuteEngine: MuteEngine, cleanExpandedUrl: cleanExpandedUrl, cleanLinksIn: cleanLinksIn, extractTweet: extractTweet, applyCosmeticCSS: applyCosmeticCSS, applyDomVerdicts: applyDomVerdicts, verdictMap: verdictMap, revealedIds: revealedIds, getVerdicts: function () { return Array.from(verdictMap.values()); }, resetSessionState: resetSessionState, isParody: isParody, hasCommunityNoteIn: hasCommunityNoteIn };
+  var api = { sniffGraphQLParams: typeof sniffGraphQLParams !== "undefined" ? sniffGraphQLParams : null, getPendingNativeSearch: function () { return pendingNativeSearch; }, parseVideoResolution: parseVideoResolution, selectVideoVariant: selectVideoVariant, processTweetVideoMedia: processTweetVideoMedia, findArticleVideoFallback: findArticleVideoFallback, parseUser: parseUser, unwrapTweetResult: unwrapTweetResult, parseSearchTimeline: parseSearchTimeline, PUBLIC_WEB_BEARER: PUBLIC_WEB_BEARER, findDocumentVideoFallback: findDocumentVideoFallback, syncActivePost: syncActivePost, extractTweetText: extractTweetText, meaningfulTextLength: meaningfulTextLength, isOrganicWorthy: isOrganicWorthy, videoMediaMap: videoMediaMap, annotateArticles: typeof annotateArticles !== "undefined" ? annotateArticles : null, extractPostContext: typeof postContextFromArticle !== "undefined" ? postContextFromArticle : null, applyVideoDownloadButtons: typeof applyVideoDownloadButtons !== "undefined" ? applyVideoDownloadButtons : null, isTelemetryURL: isTelemetryURL, isExtraBlockedURL: isExtraBlockedURL, filterGraphQLPayload: filterGraphQLPayload, detectSurface: detectSurface, isGraphQLOrTimeline: isGraphQLOrTimeline, isPromotedEntry: isPromotedEntry, isClutterEntry: isClutterEntry, matchesSlop: matchesSlop, getConfig: getConfig, DEFAULT_CONFIG: DEFAULT_CONFIG, scoreSlop: scoreSlop, isMuted: isMuted, containsWholeWord: containsWholeWord, isValidRegex: isValidRegex, foldText: foldText, MuteEngine: MuteEngine, cleanExpandedUrl: cleanExpandedUrl, cleanLinksIn: cleanLinksIn, extractTweet: extractTweet, applyCosmeticCSS: applyCosmeticCSS, applyDomVerdicts: applyDomVerdicts, verdictMap: verdictMap, revealedIds: revealedIds, getVerdicts: function () { return Array.from(verdictMap.values()); }, resetSessionState: resetSessionState, isParody: isParody, hasCommunityNoteIn: hasCommunityNoteIn };
   try { globalThis.__XGATE_TEST_EXPORT__ = api; } catch (_) {}
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   try { window.__xgate = api; } catch (_) {}
@@ -1025,6 +1085,7 @@
       domObserverStarted = true;
       var obs = new MutationObserver(function (mutations) { var relevant = false; (mutations || []).forEach(function (m) { [m.addedNodes, m.removedNodes].forEach(function (list) { Array.prototype.forEach.call(list || [], function (n) { if (!n || n.nodeType !== 1) return; var dt = n.getAttribute ? n.getAttribute("data-testid") : ""; if (n.tagName === "ARTICLE" || n.tagName === "VIDEO" || dt === "caret" || dt === "videoPlayer" || dt === "videoComponent" || (n.querySelector && n.querySelector('article, [data-testid="caret"], video, [data-testid="videoPlayer"], [data-testid="videoComponent"]'))) relevant = true; }); }); }); if (!relevant) return; if (domTimer) return; domTimer = setTimeout(function () { domTimer = null; applyHiddenPosts(); applyDomVerdicts(); applyQuickBlockButtons(); applyVideoDownloadButtons(); syncActivePost(); }, 100); });
       obs.observe(document.body, { childList: true, subtree: true });
+      if (typeof window.setInterval === "function") window.setInterval(function () { try { applyVideoDownloadButtons(); } catch (_) {} }, 1200);
     } catch (_) {}
   }
   try { if (window.navigator && window.navigator.serviceWorker && typeof window.navigator.serviceWorker.register === "function") window.navigator.serviceWorker.register = function () { return Promise.resolve({ scope: "/", unregister: function () { return Promise.resolve(true); } }); }; } catch (_) {}
@@ -1040,7 +1101,7 @@
     var origFetch = window.fetch.bind(window);
     var patchedFetch = function (input, init) {
       var u = urlOf(input);
-      sniffSearchQid(u);
+      sniffGraphQLParams(u);
       if (searchBypassDepth > 0) return origFetch(input, init);
       if (isPromotedContent(u) && getConfig().enabled !== false && getConfig().stripAds) { reportEvent({ reason: "ad", category: "ad", entryId: "", handle: "", snippet: "promoted_content stubbed", tweetId: "", score: undefined, surface: surfaceForUrl(u) }); return Promise.resolve(new Response("{}", { status: 200, headers: { "content-type": "application/json" } })); }
       if (getConfig().enabled !== false && isExtraBlockedURL(u)) { postMessage({ type: "blocked", category: "tracker", url: u, reason: "filter-list", handle: "", snippet: "filter-list", tweetId: "", score: undefined, surface: surfaceForUrl(u) }); return Promise.resolve(new Response("{}", { status: 200, headers: { "content-type": "application/json" } })); }
@@ -1061,7 +1122,8 @@
     patchedFetch.__xgatePatched = true; window.fetch = patchedFetch;
   }
   var searchBypassDepth = 0;
-  function sniffSearchQid(u) { try { var m = /\/i\/api\/graphql\/([^/]+)\/SearchTimeline/.exec(String(u || "")); if (m) window.__xgateSearchQid = m[1]; } catch (_) {} }
+  function sniffGraphQLParams(u) { try { var s = String(u || ""); var m = /\/i\/api\/graphql\/([^/]+)\/SearchTimeline/.exec(s); if (m) window.__xgateSearchQid = m[1]; if (/\/i\/api\/graphql\/[^/]+\/(?:SearchTimeline|HomeTimeline|HomeLatestTimeline|TweetDetail)/.test(s)) { var feat = null; try { feat = new URL(s).searchParams.get("features"); } catch (_) { var fm = /[?&]features=([^&]*)/.exec(s); if (fm) { try { feat = decodeURIComponent(fm[1]); } catch (_) { feat = fm[1]; } } } if (feat) window.__xgateGraphQLFeatures = feat; } } catch (_) {} }
+  function sniffSearchQid(u) { sniffGraphQLParams(u); }
   window.__xgateSearchTopic = async function (requestId, rawQuery, productsArrayOrCsv, count) {
     var products = Array.isArray(productsArrayOrCsv) ? productsArrayOrCsv.map(String) : String(productsArrayOrCsv == null ? "Top" : productsArrayOrCsv).split(/[\s,]+/).filter(Boolean);
     if (!products.length) products = ["Top"];
@@ -1075,21 +1137,46 @@
     try {
       var ct0 = ""; try { var m = /(?:^|;\s*)ct0=([^;]*)/.exec(document.cookie || ""); if (m) ct0 = decodeURIComponent(m[1]); } catch (_) {}
       var doFetch = (typeof origFetch === "function") ? origFetch : window.fetch.bind(window);
-      var mergedUsers = [], mergedTweets = [], seenU = {}, seenT = {}, lastStatus = 0, anyOK = false;
+      var mergedUsers = [], mergedTweets = [], seenU = {}, seenT = {}, lastStatus = 0, lastError = "", anyOK = false;
       for (var pi = 0; pi < products.length; pi++) {
-        var vars = { raw_query: String(rawQuery || ""), count: Number(count) > 0 ? Number(count) : 20, querySource: "", product: products[pi] };
+        var vars = {
+          rawQuery: String(rawQuery || ""),
+          count: count,
+          querySource: "typed_query",
+          product: products[pi],
+          withGrokTranslatedBio: true,
+          withQuickPromoteEligibilityTweetFields: false
+        };
         var url = "https://x.com/i/api/graphql/" + qid + "/SearchTimeline?variables=" + encodeURIComponent(JSON.stringify(vars));
+        if (window.__xgateGraphQLFeatures) url += "&features=" + encodeURIComponent(window.__xgateGraphQLFeatures);
         searchBypassDepth++;
         var res = await doFetch(url, { method: "GET", credentials: "include", headers: { "authorization": "Bearer " + PUBLIC_WEB_BEARER, "x-csrf-token": ct0, "x-twitter-active-user": "yes", "x-twitter-auth-type": "OAuth2Session" } });
         searchBypassDepth--;
         lastStatus = res.status; anyOK = anyOK || !!res.ok;
-        var parsed = null; try { parsed = await res.json(); } catch (_) {}
+        var parsed = null, rawText = "";
+        try { rawText = await res.text(); parsed = JSON.parse(rawText); } catch (_) { parsed = null; }
+        if (!res.ok) {
+          var errText = rawText;
+          try { if (isObj(parsed) && parsed.errors) errText = JSON.stringify(parsed.errors); } catch (_) {}
+          lastError = "HTTP " + res.status + (errText ? ": " + String(errText).slice(0, 200) : "");
+        }
         var part = parsed ? parseSearchTimeline(parsed) : { users: [], tweets: [] };
-        part.users.forEach(function (u) { var k = String(u.handle || "").toLowerCase(); if (k && !seenU[k]) { seenU[k] = true; mergedUsers.push(u); } });
+        part.users.forEach(function (u) { var k = String(u.handle || "").toLowerCase(); if (!k) return; if (seenU[k]) { var existing = mergedUsers.filter(function (x) { return String(x.handle || "").toLowerCase() === k; })[0]; if (existing && u.source === "people" && existing.source !== "people") existing.source = "people"; return; } seenU[k] = true; mergedUsers.push(u); });
         part.tweets.forEach(function (t) { if (t.id && !seenT[t.id]) { seenT[t.id] = true; mergedTweets.push(t); } });
       }
-      var bestStatus = anyOK ? 200 : lastStatus;
-      postResult({ type: "topicSearchResult", requestId: requestId, query: rawQuery, ok: anyOK, status: bestStatus, users: mergedUsers, tweets: mergedTweets });
+      if (ct0 && (!anyOK || (mergedUsers.length === 0 && mergedTweets.length === 0)) && typeof window !== "undefined" && window.location && window.location.hostname && /x\.com|twitter\.com/.test(window.location.hostname)) {
+        pendingNativeSearch = { requestId: requestId, query: rawQuery, startedAt: Date.now() };
+        var targetUrl = "https://x.com/search?q=" + encodeURIComponent(rawQuery) + "&f=" + (products.indexOf("Latest") >= 0 ? "live" : "top");
+        try { if (typeof window.__xgateNavigate === "function") window.__xgateNavigate(targetUrl); else window.location.href = targetUrl; } catch (_) { try { window.location.href = targetUrl; } catch (_) {} }
+        return { users: mergedUsers, tweets: mergedTweets };
+      }
+      var allFailed = !anyOK;
+      var emptyWithError = anyOK && mergedUsers.length === 0 && mergedTweets.length === 0 && !!lastError;
+      var failed = allFailed || emptyWithError;
+      var bestStatus = failed ? lastStatus : (anyOK ? 200 : lastStatus);
+      var payload = { type: "topicSearchResult", requestId: requestId, query: rawQuery, ok: !failed, status: bestStatus, users: mergedUsers, tweets: mergedTweets };
+      if (failed) payload.error = lastError;
+      postResult(payload);
       return { users: mergedUsers, tweets: mergedTweets };
     } catch (err) {
       if (searchBypassDepth > 0) searchBypassDepth--;
@@ -1126,7 +1213,7 @@
       this.__xgateStubKind = ""; this.__xgateTimeline = false; this.__xgateStubbed = false; this.__xgateStubReason = "";
       if (cache) cache.delete(this);
       var u = arguments[1] !== undefined ? String(arguments[1]) : "";
-      sniffSearchQid(u);
+      sniffGraphQLParams(u);
       this.__xgateUrl = u;
       this.__xgateTimeline = isTimelineURL(u);
       this.__xgateStubKind = getConfig().enabled !== false && isPromotedContent(u) && getConfig().stripAds ? "ad" : (getConfig().enabled !== false && (isExtraBlockedURL(u) || (isTelemetryURL(u) && getConfig().stripTelemetry)) ? "tracker" : "");

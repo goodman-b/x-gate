@@ -29,7 +29,7 @@ Classify the post into exactly one category. Default to a benign category (techn
 - news: reporting a specific news event, announcement, or release.
 - opinion: a viewpoint, joke, story, or personal take without asking for engagement or promising rewards.
 - personal: personal life, hobby, or everyday update.
-- promotionalGiveaway: ONLY if the post offers a prize, giveaway, airdrop, or free money/crypto to the READER in exchange for an action (follow, like, repost/RT, comment, or posting a wallet address), or asks the reader to send crypto to receive crypto back. Mentioning a product, price, discount, sale, warranty, free/open-source software, or a free trial alone is NOT a giveaway.
+- promotionalGiveaway: ONLY if the post offers a prize, giveaway, airdrop, or free money/crypto to the READER in exchange for an action (follow, like, repost/RT, comment, or posting a wallet address), or asks the reader to send crypto to receive crypto back. Mentioning a product, open-sourcing a project, price, discount, sale, warranty, free/open-source software, or a free trial alone is NOT a giveaway.
 - engagementPrompt: ONLY if the post explicitly asks the reader to follow, like, repost, or comment in order to get a DM, link, giveaway entry, or follow-back. A plain link, download, or call to try a product is not an engagement prompt.
 - genericHypeThread: hollow viral hook like '99% of people use X wrong' or 'stop scrolling, 15 secret prompts' with no concrete technical specifics, often promising income.
 Examples:

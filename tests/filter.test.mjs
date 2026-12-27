@@ -986,3 +986,113 @@ test("__xgateSearchTopic partial success: Top 200 + People 401 -> ok true, statu
   assert.ok(msg.users.length >= 2, JSON.stringify(msg));
   assert.equal(out.tweets.length, 1);
 });
+
+// ---- regression: camelCase SearchTimeline + playing-video pill + group button ----
+test("__xgateSearchTopic uses camelCase rawQuery/typed_query/Grok flags", async () => {
+  const seen = [];
+  const mock = async (url) => { seen.push(String(url)); return new Response(JSON.stringify(searchPayload()), { status: 200, headers: { "content-type": "application/json" } }); };
+  const sb = loadInSandbox({ fetch: mock, document: { cookie: "ct0=abc", addEventListener() {} }, webkit: { messageHandlers: { xgate: { postMessage() {} } } } });
+  await sb.__xgateSearchTopic("req-vars", "rust lang", ["Top"], 20);
+  const vars = JSON.parse(new URL(seen[0]).searchParams.get("variables"));
+  assert.equal(vars.rawQuery, "rust lang");
+  assert.ok(!("raw_query" in vars));
+  assert.equal(vars.querySource, "typed_query");
+  assert.equal(vars.withGrokTranslatedBio, true);
+  assert.equal(vars.withQuickPromoteEligibilityTweetFields, false);
+  assert.equal(vars.count, 20);
+});
+test("parseSearchTimeline distinguishes people vs top user sources", () => {
+  api.resetSessionState();
+  const { users } = api.parseSearchTimeline(searchPayload());
+  assert.equal(users.find((u) => u.handle === "discovered").source, "people");
+  assert.equal(users.find((u) => u.handle === "author1").source, "top");
+});
+test("__xgateSearchTopic all-failed reports ok:false with real HTTP status and error", async () => {
+  const msgs = [];
+  const mock = async () => new Response(JSON.stringify({ errors: [{ message: "bad query" }] }), { status: 400, headers: { "content-type": "application/json" } });
+  const sb = loadInSandbox({ fetch: mock, document: { cookie: "ct0=abc", addEventListener() {} }, webkit: { messageHandlers: { xgate: { postMessage: (m) => msgs.push(m) } } } });
+  await sb.__xgateSearchTopic("req-fail", "x", ["Top", "People"], 20);
+  const msg = msgs.find((m) => m.type === "topicSearchResult");
+  assert.equal(msg.ok, false); assert.equal(msg.status, 400); assert.match(msg.error, /HTTP 400/);
+});
+test("playing video on /home emits activePost with videoUrl via article context", () => {
+  const msgs = [];
+  const link = { href: "https://x.com/alice/status/4242", getAttribute: (k) => k === "href" ? "/alice/status/4242" : null };
+  const art = { querySelector: (sel) => sel === "time" ? { parentNode: link } : (sel.includes("User-Name") ? { querySelector: () => null } : null), querySelectorAll: () => [link] };
+  const video = { paused: false, ended: false, readyState: 3, currentSrc: "https://video.twimg.com/ext_tw_video/1/pu/vid/1280x720/v720.mp4", getAttribute: () => "", src: "", closest: (sel) => sel.includes("article") ? art : null };
+  const docStub = { querySelectorAll: (sel) => sel === "video" ? [video] : [], addEventListener() {} };
+  const sb = loadInSandbox({ document: docStub, location: { pathname: "/home", href: "https://x.com/home" }, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  msgs.length = 0;
+  sb.__XGATE_TEST_EXPORT__.videoMediaMap.set("4242", { url: "https://video.twimg.com/ext_tw_video/1/pu/vid/1920x1080/v1080.mp4", label: "1080p", isGif: false });
+  sb.__XGATE_TEST_EXPORT__.syncActivePost();
+  const ap = msgs.find((m) => m.type === "activePost" && m.post);
+  assert.ok(ap, JSON.stringify(msgs));
+  assert.equal(ap.post.tweetId, "4242"); assert.equal(ap.post.handle, "alice");
+  assert.equal(ap.post.videoUrl, "https://video.twimg.com/ext_tw_video/1/pu/vid/1920x1080/v1080.mp4");
+  assert.equal(ap.post.videoResolution, "1080p");
+});
+test("download button injects into [role=group] without caret", () => {
+  const group = { style: {}, children: [], appendChild(el) { el.parentNode = this; this.children.push(el); }, querySelector: () => null };
+  const link = { href: "https://x.com/alice/status/7777", getAttribute: (k) => k === "href" ? "/alice/status/7777" : null };
+  const art = { querySelector: (sel) => { if (sel === "[role='group']") return group; if (sel === "time") return { parentNode: link }; if (sel.includes("User-Name")) return { querySelector: () => null }; return null; }, querySelectorAll: () => [link] };
+  const made = [];
+  const docStub = { querySelectorAll: (sel) => sel.includes("article") ? [art] : [], createElement: () => { const b = { style: {}, setAttribute(k, v) { this[k] = v; }, getAttribute(k) { return this[k]; }, addEventListener() {} }; made.push(b); return b; }, addEventListener() {} };
+  const sb = loadInSandbox({ document: docStub });
+  sb.__XGATE_TEST_EXPORT__.videoMediaMap.set("7777", { url: "https://video.twimg.com/x/vid/1280x720/v720.mp4", label: "720p", isGif: false });
+  sb.__XGATE_TEST_EXPORT__.applyVideoDownloadButtons();
+  assert.equal(group.children.length, 1);
+  assert.equal(group.children[0].textContent, "↓");
+});
+test("[role=group] download button is inline relative; caret fallback stays absolute right:60px", () => {
+  function harness(useGroup) {
+    const group = { style: {}, children: [], appendChild(el) { el.parentNode = this; this.children.push(el); }, querySelector: () => null };
+    const parent = { style: {}, children: [], appendChild(el) { el.parentNode = this; this.children.push(el); }, querySelector: () => null };
+    const caret = { parentNode: parent };
+    const link = { href: "https://x.com/alice/status/8888", getAttribute: (k) => k === "href" ? "/alice/status/8888" : null };
+    const art = { querySelector: (sel) => { if (sel === "[role='group']") return useGroup ? group : null; if (sel === "time") return { parentNode: link }; if (sel.includes("User-Name")) return { querySelector: () => null }; if (sel.includes('data-testid="caret"')) return caret; return null; }, querySelectorAll: () => [link] };
+    const docStub = { querySelectorAll: (sel) => sel.includes("article") ? [art] : [], createElement: () => ({ style: {}, setAttribute(k, v) { this[k] = v; }, getAttribute(k) { return this[k]; }, addEventListener() {} }), addEventListener() {} };
+    const sb = loadInSandbox({ document: docStub });
+    sb.__XGATE_TEST_EXPORT__.videoMediaMap.set("8888", { url: "https://video.twimg.com/x/vid/1280x720/v720.mp4", label: "720p", isGif: false });
+    sb.__XGATE_TEST_EXPORT__.applyVideoDownloadButtons();
+    return useGroup ? group.children[0] : parent.children[0];
+  }
+  const gBtn = harness(true);
+  assert.ok(gBtn.style.cssText.includes("position:relative"), gBtn.style.cssText);
+  assert.ok(gBtn.style.cssText.includes("margin-left:6px") && gBtn.style.cssText.includes("flex:0 0 auto"), gBtn.style.cssText);
+  assert.ok(!gBtn.style.cssText.includes("position:absolute") && !gBtn.style.cssText.includes("right:60px"), gBtn.style.cssText);
+  const cBtn = harness(false);
+  assert.ok(cBtn.style.cssText.includes("position:absolute") && cBtn.style.cssText.includes("right:60px"), cBtn.style.cssText);
+});
+test("playing video in modal without /status/ id emits activePost id video with videoUrl", () => {
+  const msgs = [];
+  const video = { paused: false, ended: false, readyState: 3, currentSrc: "https://video.twimg.com/ext_tw_video/9/pu/vid/1280x720/v720.mp4", getAttribute: () => "", src: "", closest: () => null, parentNode: null };
+  const docStub = { querySelectorAll: (sel) => sel === "video" ? [video] : [], addEventListener() {} };
+  const sb = loadInSandbox({ document: docStub, location: { pathname: "/home", href: "https://x.com/home", hostname: "x.com" }, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  sb.__XGATE_TEST_EXPORT__.syncActivePost();
+  const ap = msgs.find((m) => m.type === "activePost" && m.post);
+  assert.ok(ap, JSON.stringify(msgs));
+  assert.equal(ap.post.id, "video");
+  assert.equal(ap.post.tweetId, "video");
+  assert.equal(ap.post.videoUrl, "https://video.twimg.com/ext_tw_video/9/pu/vid/1280x720/v720.mp4");
+});
+test("sniffGraphQLParams captures features, passes it to __xgateSearchTopic, native fallback fulfills pending", async () => {
+  const msgs = []; const seen = [];
+  const mock = async (url) => { seen.push(String(url)); const u = String(url); if (u.includes("SearchTimeline") && u.includes("variables")) { const vars = JSON.parse(new URL(u).searchParams.get("variables")); if (vars.rawQuery === "rust") return new Response(JSON.stringify({ errors: [{ message: "bad" }] }), { status: 400, headers: { "content-type": "application/json" } }); } return new Response(JSON.stringify(searchPayload()), { status: 200, headers: { "content-type": "application/json" } }); };
+  const location = { pathname: "/home", href: "https://x.com/home", hostname: "x.com" };
+  const sb = loadInSandbox({ fetch: mock, document: { cookie: "ct0=abc123", addEventListener() {} }, location, webkit: { messageHandlers: { xgate: { postMessage: (m) => msgs.push(m) } } } });
+  await sb.fetch("https://x.com/i/api/graphql/sniffed9/SearchTimeline?variables=%7B%7D&features=" + encodeURIComponent('{"rweb_video_screen_enabled":true}'));
+  assert.equal(sb.__xgateSearchQid, "sniffed9");
+  assert.equal(sb.__xgateGraphQLFeatures, '{"rweb_video_screen_enabled":true}');
+  await sb.__xgateSearchTopic("req-native", "rust", ["Top"], 20);
+  const topicUrl = seen[seen.length - 1];
+  assert.ok(topicUrl.includes("&features=" + encodeURIComponent('{"rweb_video_screen_enabled":true}')), topicUrl);
+  assert.ok(location.href.includes("/search?q=rust"), location.href);
+  assert.equal(sb.__XGATE_TEST_EXPORT__.getPendingNativeSearch()?.requestId, "req-native");
+  api.resetSessionState();
+  sb.__XGATE_TEST_EXPORT__.filterGraphQLPayload("https://x.com/i/api/graphql/sniffed9/SearchTimeline", searchPayload());
+  const msg = msgs.find((m) => m.type === "topicSearchResult" && m.requestId === "req-native");
+  assert.ok(msg, JSON.stringify(msgs));
+  assert.equal(msg.ok, true); assert.equal(msg.status, 200);
+  assert.equal(msg.tweets.length, 1); assert.ok(msg.users.length >= 2);
+  assert.equal(sb.__XGATE_TEST_EXPORT__.getPendingNativeSearch(), null);
+});

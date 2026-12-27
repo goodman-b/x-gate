@@ -449,12 +449,15 @@ final class TopicListsAndFilterListsTests: XCTestCase {
         XCTAssertEqual(manager.pendingSearchRequest?.id, request.id)
         XCTAssertTrue(manager.discoveredAccounts.isEmpty)
 
-        let matching: [String: Any] = ["handle": "gpuvoice", "name": "GPU Voice", "bio": "RDNA R9700 benchmarks and GPU engineering", "followers": 12500, "verified": true, "sampleTweets": []]
+        let matching: [String: Any] = ["handle": "gpuvoice", "name": "GPU Voice", "bio": "RDNA R9700 benchmarks and GPU engineering", "followers": 12500, "verified": true, "source": "top", "sampleTweets": []]
+        // X's own People candidate: no literal query token in bio, must be
+        // preserved but ranked below the exact keyword match.
+        let peopleCandidate: [String: Any] = ["handle": "gfxinsider", "name": "GFX Insider", "bio": "Graphics hardware news", "followers": 5000, "verified": false, "source": "people", "sampleTweets": []]
         let filler: [String: Any] = ["handle": "cookingdaily", "name": "Cooking Daily", "bio": "Recipes and kitchen tips", "followers": 999999, "verified": false, "sampleTweets": []]
-        manager.handleSearchResult(["requestId": request.id, "ok": true, "status": 200, "users": [matching, filler], "tweets": []])
+        manager.handleSearchResult(["requestId": request.id, "ok": true, "status": 200, "users": [matching, peopleCandidate, filler], "tweets": []])
         XCTAssertNil(manager.pendingSearchRequest)
         XCTAssertFalse(manager.isSearchingTopic)
-        XCTAssertEqual(manager.discoveredAccounts.map(\.handle), ["gpuvoice"])
+        XCTAssertEqual(manager.discoveredAccounts.map(\.handle), ["gpuvoice", "gfxinsider"])
         XCTAssertEqual(manager.discoveredAccounts.first?.bio, "RDNA R9700 benchmarks and GPU engineering")
         XCTAssertEqual(manager.discoveredAccounts.first?.followers, 12500)
         XCTAssertTrue(manager.discoveredAccounts.first?.verified ?? false)
@@ -549,6 +552,7 @@ final class VideoDownloaderSecurityTests: XCTestCase {
     func testAllowedHostsOnlyVideoTwimg() {
         XCTAssertTrue(VideoDownloader.isAllowedHost("video.twimg.com"))
         XCTAssertTrue(VideoDownloader.isAllowedHost("cdn.video.twimg.com"))
+        XCTAssertFalse(VideoDownloader.isAllowedHost("pbs.twimg.com"))
         XCTAssertFalse(VideoDownloader.isAllowedHost("evil.com"))
         XCTAssertFalse(VideoDownloader.isAllowedHost("169.254.169.254"))
         XCTAssertFalse(VideoDownloader.isAllowedHost(nil))

@@ -17,45 +17,56 @@ final class VideoDownloader: ObservableObject {
         return URLSession(configuration: config, delegate: RedirectGuardDelegate.shared, delegateQueue: nil)
     }()
 
+    private func logVideo(decision: String, reason: String, tweetId: String, handle: String) {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+        TelemetryStore.shared.log(TelemetryEvent(
+            ts: formatter.string(from: Date()),
+            device: TelemetryStore.deviceModelIdentifier(),
+            app_version: build.map { "\(version) (\($0))" } ?? version,
+            surface: "video_download",
+            tweet_id: tweetId,
+            handle: handle,
+            is_blue: 0, is_reply: 0, is_repost: 0, has_media: 1,
+            snippet: "",
+            decision: decision,
+            engine: "video_downloader",
+            score: 0,
+            reason: reason,
+            latency_ms: 0
+        ), settings: FilterSettings())
+    }
+
     func downloadAndSave(urlString: String, tweetId: String, handle: String, label: String, saveToPhotos: Bool = true) async {
-        guard !isDownloading else {
-            // Busy-guard: do not cancel active toast-clear or overwrite Downloading…
-            return
-        }
+        guard !isDownloading else { return }
+        isDownloading = true
+        defer { isDownloading = false }
         toastClearTask?.cancel()
         toastClearTask = nil
         clearFallbackShare()
 
         guard let url = URL(string: urlString), url.scheme?.lowercased() == "https",
               Self.isAllowedHost(url.host) else {
-            isDownloading = false
             toastIsError = true
             toastMessage = "Download blocked: only https://video.twimg.com URLs are allowed"
+            logVideo(decision: "video_download_err", reason: "blocked: not an https twimg.com URL", tweetId: tweetId, handle: handle)
             scheduleToastClear(after: 3.2)
             return
         }
         guard !url.path.lowercased().hasSuffix(".m3u8") else {
-            isDownloading = false
             toastIsError = true
             toastMessage = "Live/HLS streams cannot be downloaded directly"
+            logVideo(decision: "video_download_err", reason: "hls m3u8 not downloadable", tweetId: tweetId, handle: handle)
             scheduleToastClear(after: 3.2)
             return
         }
 
-        // Pre-download Photos check for large files.
-        if saveToPhotos {
-            let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-            guard status == .authorized || status == .limited else {
-                isDownloading = false
-                toastIsError = true
-                toastMessage = "Photos access denied — choose Share"
-                scheduleToastClear(after: 3.2)
-                return
-            }
-        }
-
         let displayLabel = label.isEmpty ? "HD" : label
-        isDownloading = true
         toastIsError = false
         toastMessage = "Downloading \(displayLabel) video…"
 
@@ -68,26 +79,26 @@ final class VideoDownloader: ObservableObject {
             let http = response as? HTTPURLResponse
             let statusCode = http?.statusCode ?? 0
             guard (200..<300).contains(statusCode) else {
-                isDownloading = false
                 toastIsError = true
                 toastMessage = "Download failed (HTTP \(statusCode))"
+                logVideo(decision: "video_download_err", reason: "HTTP \(statusCode)", tweetId: tweetId, handle: handle)
                 scheduleToastClear(after: 3.2)
                 return
             }
             let fileSize = (try? FileManager.default.attributesOfItem(atPath: tempURL.path)[.size] as? NSNumber)?.int64Value ?? 0
             guard fileSize > 1024, fileSize <= 200_000_000 else {
-                isDownloading = false
                 toastIsError = true
                 toastMessage = "Download failed (invalid file size)"
+                logVideo(decision: "video_download_err", reason: "invalid file size \(fileSize)", tweetId: tweetId, handle: handle)
                 scheduleToastClear(after: 3.2)
                 return
             }
             let mimeOK = (http?.mimeType == "video/mp4")
             let magicOK = Self.hasMP4Magic(at: tempURL)
             guard mimeOK || magicOK else {
-                isDownloading = false
                 toastIsError = true
                 toastMessage = "Download failed (not an MP4 video)"
+                logVideo(decision: "video_download_err", reason: "not an MP4 video", tweetId: tweetId, handle: handle)
                 scheduleToastClear(after: 3.2)
                 return
             }
@@ -98,42 +109,53 @@ final class VideoDownloader: ObservableObject {
             let destURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
             try? FileManager.default.removeItem(at: destURL)
             try FileManager.default.moveItem(at: tempURL, to: destURL)
-            // tempURL no longer exists after move; defer remove is harmless no-op.
 
-            if saveToPhotos {
-                do {
-                    var created = false
-                    try await PHPhotoLibrary.shared().performChanges {
-                        created = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: destURL) != nil
-                    }
-                    guard created else {
-                        throw NSError(domain: "VideoDownloader", code: -1, userInfo: [NSLocalizedDescriptionKey: "Could not create Photos asset request"])
-                    }
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    toastMessage = "Saved \(displayLabel) video to Photos"
-                    toastIsError = false
-                    isDownloading = false
-                    scheduleToastClear(after: 2.6)
-                    try? FileManager.default.removeItem(at: destURL)
-                } catch {
-                    clearFallbackShare()
-                    fallbackShareURL = destURL
-                    toastMessage = "Couldn\u{2019}t save directly \u{2014} use Share Sheet"
-                    toastIsError = true
-                    isDownloading = false
-                    scheduleToastClear(after: 3.2)
-                }
-            } else {
+            guard saveToPhotos else {
                 clearFallbackShare()
                 fallbackShareURL = destURL
                 toastMessage = nil
                 toastIsError = false
-                isDownloading = false
+                logVideo(decision: "video_download_ok", reason: "downloaded to share sheet", tweetId: tweetId, handle: handle)
+                return
+            }
+
+            // Download first, then check Photos: never abort empty-handed.
+            let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+            guard status == .authorized || status == .limited else {
+                clearFallbackShare()
+                fallbackShareURL = destURL
+                toastMessage = "Saved to share sheet"
+                toastIsError = false
+                logVideo(decision: "video_download_err", reason: "photos permission \(status.rawValue) — saved to share sheet", tweetId: tweetId, handle: handle)
+                scheduleToastClear(after: 3.2)
+                return
+            }
+            do {
+                var created = false
+                try await PHPhotoLibrary.shared().performChanges {
+                    created = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: destURL) != nil
+                }
+                guard created else {
+                    throw NSError(domain: "VideoDownloader", code: -1, userInfo: [NSLocalizedDescriptionKey: "Could not create Photos asset request"])
+                }
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                toastMessage = "Saved \(displayLabel) video to Photos"
+                toastIsError = false
+                logVideo(decision: "video_download_ok", reason: "saved to Photos", tweetId: tweetId, handle: handle)
+                scheduleToastClear(after: 2.6)
+                try? FileManager.default.removeItem(at: destURL)
+            } catch {
+                clearFallbackShare()
+                fallbackShareURL = destURL
+                toastMessage = "Saved to share sheet"
+                toastIsError = false
+                logVideo(decision: "video_download_err", reason: "photos save failed: \(error.localizedDescription) — saved to share sheet", tweetId: tweetId, handle: handle)
+                scheduleToastClear(after: 3.2)
             }
         } catch {
-            isDownloading = false
             toastIsError = true
             toastMessage = "Download failed: \(error.localizedDescription)"
+            logVideo(decision: "video_download_err", reason: error.localizedDescription, tweetId: tweetId, handle: handle)
             scheduleToastClear(after: 3.2)
         }
     }
@@ -146,8 +168,6 @@ final class VideoDownloader: ObservableObject {
     }
 
     private func scheduleToastClear(after seconds: Double) {
-        // Busy-guard: never clear an in-progress Downloading toast.
-        guard !isDownloading else { return }
         toastClearTask?.cancel()
         toastClearTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
