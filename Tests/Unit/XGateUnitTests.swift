@@ -464,7 +464,7 @@ final class TopicListsAndFilterListsTests: XCTestCase {
         XCTAssertFalse(manager.discoveredAccounts.first?.whyFollow.isEmpty ?? true)
 
         manager.handleSearchResult(["requestId": request.id, "ok": true, "status": 200, "users": [filler], "tweets": []])
-        XCTAssertEqual(manager.discoveredAccounts.map(\.handle), ["gpuvoice"])
+        XCTAssertEqual(manager.discoveredAccounts.map(\.handle), ["gpuvoice", "gfxinsider"])
     }
 
     func testLoadNativeFeedRequestAndResultHandling() {
