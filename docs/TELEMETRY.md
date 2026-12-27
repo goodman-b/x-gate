@@ -1,6 +1,6 @@
-# X Gate — Telemetry & Evaluation
+# xtrmntr — Telemetry & Evaluation
 
-X Gate's telemetry answers one question: *is the slop filter actually good?* — without sending your feed anywhere you don't choose.
+xtrmntr's telemetry answers one question: *is the slop filter actually good?* — without sending your feed anywhere you don't choose.
 
 ## The short version
 

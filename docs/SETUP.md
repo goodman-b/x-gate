@@ -1,6 +1,6 @@
-# X Gate — Setup
+# xtrmntr — Setup
 
-Two ways to get X Gate on your iPhone. Option A is the simplest if you have a Mac; Option B needs no Mac at all once the build is made.
+Two ways to get xtrmntr on your iPhone. Option A is the simplest if you have a Mac; Option B needs no Mac at all once the build is made.
 
 ---
 
@@ -18,8 +18,8 @@ Two ways to get X Gate on your iPhone. Option A is the simplest if you have a Ma
 ### 2. Clone and generate the project
 
 ```sh
-git clone https://github.com/goodman-b/x-gate.git
-cd x-gate
+git clone https://github.com/goodman-b/xtrmntr.git
+cd xtrmntr
 xcodegen generate
 open XGate.xcodeproj
 ```
@@ -58,8 +58,8 @@ The first launch may say the developer is untrusted. On your iPhone:
 
 No Mac? Let GitHub build it for you.
 
-1. Push to `main` (or run the workflow manually from the **Actions** tab). The workflow at [`.github/workflows/build-ipa.yml`](../.github/workflows/build-ipa.yml) builds an unsigned Release IPA and uploads it as the **`XGate-unsigned`** artifact.
-2. Download `XGate-unsigned.ipa` from the workflow run.
+1. Push to `main` (or run the workflow manually from the **Actions** tab). The workflow at [`.github/workflows/build-ipa.yml`](../.github/workflows/build-ipa.yml) builds an unsigned Release IPA and uploads it as the **`xtrmntr-unsigned-ipa`** artifact.
+2. Download `xtrmntr-unsigned.ipa` from the workflow run.
 3. Sideload it with one of:
    - **SideStore** (recommended for automatic refreshes)
    - **AltStore**

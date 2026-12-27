@@ -84,7 +84,7 @@ struct ContentView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Live controls, \(settings.totalBlocked) blocked")
+                    .accessibilityLabel("xtrmntr Live controls, \(settings.totalBlocked) blocked")
                     Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 14)
                     if activePost != nil {
                         Button {

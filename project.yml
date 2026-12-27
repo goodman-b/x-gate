@@ -1,5 +1,5 @@
 name: XGate
-bundleIdPrefix: app.xgate
+bundleIdPrefix: app.xtrmntr
 configs:
   Debug: debug
   Release: release
@@ -7,9 +7,9 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
-    PRODUCT_BUNDLE_IDENTIFIER: app.xgate.client
+    PRODUCT_BUNDLE_IDENTIFIER: app.xtrmntr.client
     MARKETING_VERSION: "2.7.0"
-    CURRENT_PROJECT_VERSION: "29"
+    CURRENT_PROJECT_VERSION: "30"
 targets:
   XGate:
     type: application
@@ -23,36 +23,38 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: "X Gate"
+        CFBundleDisplayName: xtrmntr
         CFBundleShortVersionString: "2.7.0"
-        CFBundleVersion: "29"
+        CFBundleVersion: "30"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        NSLocalNetworkUsageDescription: "X Gate connects to your local fleet judge or BYO AI server on LAN/Tailscale to classify slop and curate your feed."
-        NSPhotoLibraryAddUsageDescription: "X Gate saves downloaded videos directly to your Photos library."
+        NSLocalNetworkUsageDescription: "xtrmntr connects to your local fleet judge or BYO AI server on LAN/Tailscale to classify slop and curate your feed."
+        NSPhotoLibraryAddUsageDescription: "xtrmntr saves downloaded videos directly to your Photos library."
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           NSAllowsArbitraryLoads: true
   XGateTests:
     type: bundle.unit-test
     platform: iOS
+    deploymentTarget: "17.0"
     sources: [Tests/Unit]
     dependencies:
       - target: XGate
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.xgate.client.tests
+        PRODUCT_BUNDLE_IDENTIFIER: app.xtrmntr.client.tests
         GENERATE_INFOPLIST_FILE: YES
   XGateUITests:
     type: bundle.ui-testing
     platform: iOS
+    deploymentTarget: "17.0"
     sources: [Tests/UI]
     dependencies:
       - target: XGate
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.xgate.client.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: app.xtrmntr.client.uitests
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: XGate
 schemes:

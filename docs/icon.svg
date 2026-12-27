@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#05060A"/><stop offset=".55" stop-color="#0A0C12"/><stop offset="1" stop-color="#131620"/>
+  </linearGradient>
+  <linearGradient id="titan" gradientUnits="userSpaceOnUse" x1="200" y1="210" x2="824" y2="814">
+    <stop offset="0" stop-color="#FFFFFF"/><stop offset=".5" stop-color="#E9EDF3"/><stop offset="1" stop-color="#C4CCD8"/>
+  </linearGradient>
+  <radialGradient id="ambient" cx=".5" cy=".5" r=".5">
+    <stop offset="0" stop-color="#FF1736" stop-opacity=".28"/><stop offset=".55" stop-color="#FF1736" stop-opacity=".10"/><stop offset="1" stop-color="#FF1736" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="flare" cx=".5" cy=".5" r=".5">
+    <stop offset="0" stop-color="#FFFFFF" stop-opacity=".95"/><stop offset=".22" stop-color="#FFD6DC" stop-opacity=".55"/><stop offset=".55" stop-color="#FF1736" stop-opacity=".25"/><stop offset="1" stop-color="#FF1736" stop-opacity="0"/>
+  </radialGradient>
+  <clipPath id="topHalf"><rect x="-40" y="0" width="1104" height="503"/></clipPath>
+  <clipPath id="botHalf"><rect x="-40" y="521" width="1104" height="503"/></clipPath>
+  <filter id="b36" x="-10%" y="-300%" width="120%" height="700%"><feGaussianBlur stdDeviation="36"/></filter>
+  <filter id="b14" x="-10%" y="-300%" width="120%" height="700%"><feGaussianBlur stdDeviation="14"/></filter>
+  <filter id="b5" x="-10%" y="-300%" width="120%" height="700%"><feGaussianBlur stdDeviation="5"/></filter>
+  <g id="Xpoly">
+    <polygon points="200,210 356,210 824,814 668,814" fill="url(#titan)"/>
+    <polygon points="668,210 824,210 356,814 200,814" fill="url(#titan)"/>
+  </g>
+</defs>
+<rect width="1024" height="1024" fill="url(#bg)"/>
+<rect width="1024" height="1024" fill="url(#ambient)"/>
+<g clip-path="url(#topHalf)"><g transform="translate(12,0)"><use href="#Xpoly"/></g></g>
+<g clip-path="url(#botHalf)"><g transform="translate(-12,0)"><use href="#Xpoly"/></g></g>
+<rect x="0" y="452" width="1024" height="120" fill="#FF1736" opacity=".45" filter="url(#b36)"/>
+<rect x="0" y="494" width="1024" height="36" fill="#FF1736" opacity=".85" filter="url(#b14)"/>
+<rect x="0" y="502" width="1024" height="20" fill="#FF4D6A"/>
+<rect x="0" y="509" width="1024" height="6" fill="#FFFFFF"/>
+<circle cx="512" cy="512" r="110" fill="url(#flare)"/>
+<circle cx="512" cy="512" r="16" fill="#FFFFFF" opacity=".9"/>
+</svg>

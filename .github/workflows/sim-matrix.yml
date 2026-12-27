@@ -10,6 +10,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  js-and-privacy-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run JS filter tests
+        run: node --test tests/filter.test.mjs
+      - name: Privacy gate (no private IPs, cluster names, or Apple Team IDs)
+        run: |
+          # This gate file itself contains the patterns as literals, so exclude it.
+          # Patterns use character classes so this gate file itself stays grep-clean.
+          if grep -rnE --exclude-dir=.git '(192[.]168[.]|10[.]0[.]|100[.]111[.]|3Q63ADDUA[8]|G9QHB8395[4]|berri[s]|gudowsk[i]|00700[7]|BerrisBo[t])' .; then
+            echo "::error::Privacy gate failed: private IP, cluster name, or Apple Team ID found in repo."
+            exit 1
+          fi
+          echo "Privacy gate passed: no private IPs, cluster names, or Apple Team IDs."
   simulator-matrix:
     runs-on: macos-latest
     timeout-minutes: 45
@@ -46,13 +62,20 @@ jobs:
           import json, os, sys
           preferred = os.environ.get("PREFERRED_DEVICE", "")
           data = json.load(sys.stdin)
+          def runtime_key(runtime):
+              # e.g. com.apple.CoreSimulator.SimRuntime.iOS-26-5 -> (26, 5)
+              tail = runtime.rsplit("iOS-", 1)[-1]
+              return tuple(int(p) for p in tail.split("-") if p.isdigit())
           devices = []
           for runtime, entries in data.get("devices", {}).items():
               if "iOS" not in runtime:
                   continue
               for entry in entries:
                   if entry.get("isAvailable") and entry.get("state") == "Shutdown":
-                      devices.append(entry)
+                      devices.append((runtime_key(runtime), entry))
+          # Newest iOS runtime first (e.g. 26.5 before 26.2), never an older one.
+          devices.sort(key=lambda item: item[0], reverse=True)
+          devices = [entry for _, entry in devices]
           exact = [d for d in devices if d.get("name") == preferred]
           if exact:
               print(exact[0]["udid"]); sys.exit(0)

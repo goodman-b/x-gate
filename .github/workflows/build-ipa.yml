@@ -1,4 +1,4 @@
-name: Build XGate IPA
+name: Build xtrmntr IPA
 
 on:
   push:
@@ -31,10 +31,10 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Release-iphoneos/XGate.app Payload/
-          zip -qry XGate-unsigned.ipa Payload
+          zip -qry xtrmntr-unsigned.ipa Payload
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: XGate-unsigned
-          path: XGate-unsigned.ipa
+          name: xtrmntr-unsigned-ipa
+          path: xtrmntr-unsigned.ipa
           retention-days: 7

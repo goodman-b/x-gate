@@ -20,7 +20,7 @@ final class XGateUITests: XCTestCase {
         let candidates: [XCUIElementQuery] = [
             app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Live controls")),
             app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "AI controls")),
-            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "X Gate"))
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "xtrmntr"))
         ]
         for query in candidates {
             let first = query.firstMatch

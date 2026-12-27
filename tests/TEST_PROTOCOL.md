@@ -1,4 +1,4 @@
-# X Gate v2.6.1 — Test Protocol
+# xtrmntr v2.7.0 — Test Protocol
 
 Friend-shareable QA & verification protocol. No private IPs, hostnames, device
 names, passcodes, or secrets appear in this document — use placeholders such as

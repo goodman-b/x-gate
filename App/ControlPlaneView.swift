@@ -223,7 +223,7 @@ struct ControlPlaneView: View {
                         .font(.system(size: 34)).foregroundStyle(settings.enabled ? .green : xgateAmber)
                         .shadow(color: (settings.enabled ? Color.green : xgateAmber).opacity(0.55), radius: 10)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(settings.enabled ? "X Gate Active" : "Bypassed")
+                        Text(settings.enabled ? "xtrmntr Active" : "Bypassed")
                             .font(.headline).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
                         Text("\(listsManager.totalActiveRules) list rules · \(slopBrain.activeBackendLabel)")
                             .font(.caption).foregroundStyle(.secondary)

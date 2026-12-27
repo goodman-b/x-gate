@@ -1,8 +1,8 @@
-# X Gate
+# xtrmntr
 
 **A lightweight, zero-subscription, ad-free & slop-free iOS client for X.**
 
-X Gate wraps X in a `WKWebView` and cleans the feed where it actually happens: GraphQL JSON interception, WebKit-native content blocking, and on-device-first AI slop filtering. No subscription, no account, no ads — just your timeline, minus the noise.
+xtrmntr wraps X in a `WKWebView` and cleans the feed where it actually happens: GraphQL JSON interception, WebKit-native content blocking, and on-device-first AI slop filtering. No subscription, no account, no ads — just your timeline, minus the noise.
 
 > Why a web view instead of a VPN / MITM proxy? The official X iOS app enforces code-level TLS pinning plus App Attest, so packet-level filters can't reliably see (or change) its traffic. A `WKWebView` loads X's web app directly, which lets us intercept and rewrite the feed data before it renders.
 
