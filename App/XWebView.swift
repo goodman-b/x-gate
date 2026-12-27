@@ -32,6 +32,7 @@ struct XWebView: UIViewRepresentable {
     @ObservedObject var settings: FilterSettings
     let telemetry: TelemetryStore
     @ObservedObject var listsManager: FilterListsManager
+    @ObservedObject var topicLists: TopicListsManager
     let slopBrain: SlopBrain
     let videoDownloader: VideoDownloader
     @Binding var navigateTarget: URL?
@@ -45,7 +46,7 @@ struct XWebView: UIViewRepresentable {
     var onExternalLink: (URL) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(settings: settings, telemetry: telemetry, listsManager: listsManager, slopBrain: slopBrain, videoDownloader: videoDownloader, onExternalLink: onExternalLink,
+        Coordinator(settings: settings, telemetry: telemetry, listsManager: listsManager, topicLists: topicLists, slopBrain: slopBrain, videoDownloader: videoDownloader, onExternalLink: onExternalLink,
                     onActivePost: onActivePost, onQuickBlockPost: onQuickBlockPost, onCanGoBackChange: onCanGoBackChange)
     }
 
@@ -156,6 +157,32 @@ struct XWebView: UIViewRepresentable {
             let js = "window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));"
             webView.evaluateJavaScript(js) { _, _ in }
         }
+        if let req = topicLists.pendingSearchRequest, context.coordinator.lastDispatchedSearchId != req.id {
+            if let reqData = try? JSONEncoder().encode(req.id), let reqJSON = String(data: reqData, encoding: .utf8),
+               let qData = try? JSONEncoder().encode(req.query), let qJSON = String(data: qData, encoding: .utf8),
+               let pData = try? JSONSerialization.data(withJSONObject: req.products), let pJSON = String(data: pData, encoding: .utf8) {
+                let js = "(typeof window.__xgateSearchTopic === \"function\") ? (window.__xgateSearchTopic(\(reqJSON), \(qJSON), \(pJSON), \(req.count)), true) : false"
+                webView.evaluateJavaScript(js) { result, error in
+                    Task { @MainActor in
+                        if error == nil, (result as? Bool) == true {
+                            context.coordinator.lastDispatchedSearchId = req.id
+                        } else if context.coordinator.topicLists.pendingSearchRequest?.id == req.id, context.coordinator.lastDispatchedSearchId != req.id {
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .nanoseconds(600_000_000))
+                                guard context.coordinator.topicLists.pendingSearchRequest?.id == req.id, context.coordinator.lastDispatchedSearchId != req.id else { return }
+                                webView.evaluateJavaScript(js) { retryResult, retryError in
+                                    Task { @MainActor in
+                                        if retryError == nil, (retryResult as? Bool) == true {
+                                            context.coordinator.lastDispatchedSearchId = req.id
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let hid = hidePostID {
             DispatchQueue.main.async { self.hidePostID = nil }
             if let data = try? JSONEncoder().encode(hid),
@@ -169,6 +196,7 @@ struct XWebView: UIViewRepresentable {
         let settings: FilterSettings
         let telemetry: TelemetryStore
         let listsManager: FilterListsManager
+        let topicLists: TopicListsManager
         let slopBrain: SlopBrain
         let videoDownloader: VideoDownloader
         let onExternalLink: (URL) -> Void
@@ -187,11 +215,13 @@ struct XWebView: UIViewRepresentable {
         var canGoBackObservation: NSKeyValueObservation?
         var urlObservation: NSKeyValueObservation?
         var lastNavigateTarget: URL?
-        init(settings: FilterSettings, telemetry: TelemetryStore, listsManager: FilterListsManager, slopBrain: SlopBrain, videoDownloader: VideoDownloader, onExternalLink: @escaping (URL) -> Void,
+        var lastDispatchedSearchId: String?
+        init(settings: FilterSettings, telemetry: TelemetryStore, listsManager: FilterListsManager, topicLists: TopicListsManager, slopBrain: SlopBrain, videoDownloader: VideoDownloader, onExternalLink: @escaping (URL) -> Void,
              onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void, onCanGoBackChange: @escaping (Bool) -> Void) {
             self.settings = settings
             self.telemetry = telemetry
             self.listsManager = listsManager
+            self.topicLists = topicLists
             self.slopBrain = slopBrain
             self.videoDownloader = videoDownloader
             self.onExternalLink = onExternalLink
@@ -349,10 +379,23 @@ struct XWebView: UIViewRepresentable {
                         )
                     }
                 }
+            case "topicSearchResult":
+                Task { @MainActor in topicLists.handleSearchResult(body) }
             case "organicBatch":
                 guard let raw = body["tweets"] as? [[String: Any]],
                       let data = try? JSONSerialization.data(withJSONObject: raw),
-                      let tweets = try? JSONDecoder().decode([OrganicTweet].self, from: data) else { return }
+                      let decoded = try? JSONDecoder().decode([OrganicTweet].self, from: data) else { return }
+                var followersByID: [String: Int] = [:]
+                for item in raw {
+                    if let id = item["id"] as? String, let followers = item["followers"] as? Int {
+                        followersByID[id] = followers
+                    }
+                }
+                let tweets = decoded.map { tweet -> OrganicTweet in
+                    var tweet = tweet
+                    if tweet.followers == nil, let followers = followersByID[tweet.id] { tweet.followers = followers }
+                    return tweet
+                }
                 settings.ingestOrganicTweets(tweets)
                 Task { @MainActor in
                     let verdicts = await slopBrain.classifyBatch(tweets, settings: settings, telemetry: telemetry)

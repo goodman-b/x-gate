@@ -163,6 +163,8 @@ struct ControlPlaneView: View {
     @State private var actionedEventIDs: [String: String] = [:]
     @State private var addHandleNotes: [String: String] = [:]
     @State private var duplicateAddNote = ""
+    @State private var nativeFeedList: TopicFollowList?
+    @State private var judgeResult = ""
 
     var body: some View {
         NavigationStack {
@@ -740,6 +742,7 @@ struct ControlPlaneView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
         .sheet(isPresented: $showAddList) { AddCustomListSheet(listsManager: listsManager) }
+        .sheet(item: $nativeFeedList) { list in NativeListFeedView(list: list, topicLists: topicLists, videoDownloader: videoDownloader, onOpenURL: onOpenURL) }
     }
 
     private var followListsView: some View {
@@ -757,19 +760,26 @@ struct ControlPlaneView: View {
                     .buttonStyle(.bordered)
                     .disabled(topicLists.searchURLForTopic(topicLists.discoverTopic) == nil)
                     Button {
-                        let muted = settings.mutedHandlesText.components(separatedBy: CharacterSet(charactersIn: ",\n"))
-                            + settings.mutedRules.filter { $0.kind == .author }.map(\.pattern)
-                        topicLists.discoverAccounts(for: topicLists.discoverTopic, from: settings.feedBuffer,
-                                                    blockedEvents: settings.recentEvents, mutedHandles: muted)
+                        topicLists.discoverTopicLive(query: topicLists.discoverTopic, settings: settings, fallback: settings.feedBuffer)
                     } label: {
-                        Label("Discover", systemImage: "person.2.wave.2")
+                        HStack(spacing: 6) { if topicLists.isSearchingTopic { ProgressView().scaleEffect(0.7) }; Text("Discover") }
                             .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, minHeight: 38)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(topicLists.discoverTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(topicLists.isSearchingTopic || topicLists.discoverTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if topicLists.isSearchingTopic {
+                    HStack(spacing: 8) { ProgressView().scaleEffect(0.8); Text("Searching live X for \u{201C}\(topicLists.discoverTopic)\u{201D} (Top + People)\u{2026}") }.font(.caption).foregroundStyle(.secondary)
+                }
+                if let err = topicLists.searchError, !err.isEmpty { Text(err).font(.caption).foregroundStyle(xgateAmber) }
+                if !topicLists.discoveredAccounts.isEmpty {
+                    Text("Discovered Accounts").font(.subheadline.bold()).foregroundStyle(.white)
+                    ForEach(topicLists.discoveredAccounts) { account in discoveredAccountCard(account) }
+                } else if !topicLists.isSearchingTopic && topicLists.lastDiscoveryTopic.isEmpty == false && topicLists.suggestions.isEmpty {
+                    Text("No accounts matched. Tip: add a keyword, e.g. \u{201C}\(topicLists.discoverTopic) benchmarks\u{201D}.").font(.caption).foregroundStyle(.secondary)
                 }
                 if topicLists.suggestions.isEmpty {
-                    Text("Tap Scan X to collect posts on your topic, then tap Discover")
+                    Text("Tap Discover for a live X search, or Scan X to collect posts first")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if !topicLists.suggestions.isEmpty && topicLists.suggestions.allSatisfy({ $0.matchedTerms.isEmpty }) && !topicLists.lastDiscoveryTopic.isEmpty {
@@ -858,6 +868,29 @@ struct ControlPlaneView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
     }
 
+    private func discoveredAccountCard(_ account: DiscoveredAccount) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("@\(account.handle)").font(.subheadline.bold()).foregroundStyle(.white)
+                if account.verified { Image(systemName: "checkmark.seal.fill").foregroundStyle(.blue).font(.caption) }
+                Spacer()
+                Text(TopicListsManager.formatFollowerCount(account.followers)).font(.caption2.bold()).monospacedDigit().padding(.horizontal, 7).padding(.vertical, 3).background(Color.blue.opacity(0.15), in: Capsule()).foregroundStyle(.blue)
+            }
+            Text(account.displayName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if !account.bio.isEmpty { Text(account.bio).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            Text(account.whyFollow).font(.caption).foregroundStyle(.teal).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                if let url = topicLists.profileURL(for: account.handle) {
+                    Button { onOpenURL(url); dismiss() } label: { Text("Open Profile").font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 30) }.buttonStyle(.bordered)
+                }
+                Menu {
+                    if topicLists.lists.isEmpty { Button("+ New list for \(topicLists.lastDiscoveryTopic)") { _ = topicLists.createList(name: topicLists.lastDiscoveryTopic.isEmpty ? "Follow List" : topicLists.lastDiscoveryTopic, topic: topicLists.lastDiscoveryTopic, handles: [account.handle]) } }
+                    else { ForEach(topicLists.lists) { list in Button(list.name) { if !topicLists.addHandle(account.handle, to: list.id) { duplicateAddNote = "Already in list" } else { duplicateAddNote = "" } } }; Divider(); Button("+ New list") { _ = topicLists.createList(name: topicLists.lastDiscoveryTopic.isEmpty ? "Follow List" : topicLists.lastDiscoveryTopic, topic: topicLists.lastDiscoveryTopic, handles: [account.handle]) } }
+                } label: { Text("+ Add to List").font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 30) }.buttonStyle(.borderedProminent)
+            }
+        }.padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
+    }
+
     private func followListCard(_ list: TopicFollowList) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -901,13 +934,20 @@ struct ControlPlaneView: View {
                     Text(note).font(.caption.bold()).foregroundStyle(xgateAmber)
                 }
             }
-            Button {
-                if let url = topicLists.liveFeedURL(for: list) { onOpenURL(url); dismiss() }
-            } label: {
-                Label("Open Live Feed", systemImage: "play.fill")
+            Button { nativeFeedList = list } label: {
+                Label("Native Feed", systemImage: "list.bullet.rectangle.portrait")
                     .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 42)
             }
             .buttonStyle(.borderedProminent).tint(.blue)
+            .accessibilityIdentifier("nativeFeedButton")
+            .disabled(list.handles.isEmpty)
+            Button {
+                if let url = topicLists.liveFeedURL(for: list) { onOpenURL(url); dismiss() }
+            } label: {
+                Label("Open in X", systemImage: "safari")
+                    .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 42)
+            }
+            .buttonStyle(.bordered)
             .disabled(topicLists.liveFeedURL(for: list) == nil)
         }
         .padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12))
@@ -1054,6 +1094,7 @@ struct ControlPlaneView: View {
 
     // MARK: - AI Brain
 
+    @State private var showAdvancedAI = false
     @State private var fleetResult = ""
     @State private var byoResult = ""
     @State private var testingFleet = false
@@ -1068,9 +1109,9 @@ struct ControlPlaneView: View {
 
     private var engineInfos: [EngineInfo] {
         [
-            .init(mode: .auto, icon: "wand.and.stars", tint: .blue, subtitle: "Apple Intelligence → BYO → Judge → Heuristic"),
+            .init(mode: .auto, icon: "wand.and.stars", tint: .blue, subtitle: "Apple Intelligence (On-Device) · Custom Judge/BYO if configured"),
             .init(mode: .fleetJudge, icon: "server.rack", tint: .teal, subtitle: "Uses your configured custom judge endpoint."),
-            .init(mode: .appleIntelligence, icon: "apple.logo", tint: .gray, subtitle: "Uses on-device Apple Intelligence when available."),
+            .init(mode: .appleIntelligence, icon: "apple.logo", tint: .blue, subtitle: "On-Device Apple Intelligence · Zero API Keys · 100% Private."),
             .init(mode: .byoOpenAI, icon: "cpu", tint: .purple, subtitle: "Uses your OpenAI-compatible model and API key."),
             .init(mode: .off, icon: "gauge", tint: .orange, subtitle: "Keeps only the on-device heuristic scorer."),
         ]
@@ -1079,6 +1120,33 @@ struct ControlPlaneView: View {
     private var aiBrainTab: some View {
         ScrollView {
             VStack(spacing: 14) {
+                CardSection(title: "On-Device Apple Intelligence", icon: "apple.logo") {
+                    Text("On-Device Apple Intelligence · Zero API Keys · 100% Private")
+                        .font(.subheadline.bold()).foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Text(slopBrain.appleIntelligenceStatus).font(.caption.bold())
+                            .lineLimit(2).minimumScaleFactor(0.85).layoutPriority(1)
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background((slopBrain.appleIntelligenceStatus.hasPrefix("Available") ? Color.green : xgateAmber).opacity(0.15), in: Capsule())
+                            .foregroundStyle(slopBrain.appleIntelligenceStatus.hasPrefix("Available") ? Color.green : xgateAmber)
+                        Spacer()
+                        Button("Refresh") { slopBrain.refreshAppleIntelligenceStatus() }.font(.caption.bold())
+                    }
+                    Picker("Engine", selection: $settings.aiEngine) {
+                        ForEach(AIEngineMode.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityLabel("AI engine")
+                    HStack {
+                        Text("Sensitivity").font(.subheadline).foregroundStyle(.white)
+                        Spacer()
+                        Text("\(Int((settings.aiSlopThreshold * 100).rounded()))%").font(.caption.bold()).monospacedDigit()
+                            .padding(.horizontal, 8).padding(.vertical, 4).background(Color.purple.opacity(0.15), in: Capsule()).foregroundStyle(.purple)
+                    }
+                    Slider(value: $settings.aiSlopThreshold, in: 0.50...0.95, step: 0.01)
+                    .accessibilityLabel("AI sensitivity threshold")
+                }
                 CardSection(title: "Engine", icon: "brain") {
                     VStack(spacing: 10) {
                         ForEach(engineInfos, id: \.mode) { info in
@@ -1111,32 +1179,34 @@ struct ControlPlaneView: View {
                     }
                     .animation(.snappy(duration: 0.2), value: settings.aiEngine)
                 }
-                CardSection(title: "Apple Intelligence", icon: "apple.logo") {
-                    HStack {
-                        Text(slopBrain.appleIntelligenceStatus).font(.caption.bold())
-                            .lineLimit(2).minimumScaleFactor(0.85).layoutPriority(1)
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background((slopBrain.appleIntelligenceStatus.hasPrefix("Available") ? Color.green : xgateAmber).opacity(0.15), in: Capsule())
-                            .foregroundStyle(slopBrain.appleIntelligenceStatus.hasPrefix("Available") ? Color.green : xgateAmber)
-                        Spacer()
-                        Button("Refresh") { slopBrain.refreshAppleIntelligenceStatus() }.font(.caption.bold())
-                    }
-                }
+                DisclosureGroup("Advanced · External AI & APIs", isExpanded: $showAdvancedAI) {
+                    VStack(spacing: 14) {
                 CardSection(title: "Custom Judge", icon: "server.rack") {
-                    TextField("http://host:8611/v1/systemone (optional)", text: $settings.fleetJudgeURL)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
-                        .focused($isInputFocused)
-                    HStack {
-                        Button(testingFleet ? "Testing…" : "Test Judge") {
-                            testingFleet = true
-                            Task { fleetResult = await slopBrain.testFleetJudge(urlString: settings.fleetJudgeURL); testingFleet = false }
-                        }
-                        .buttonStyle(.bordered).disabled(testingFleet)
-                        if !fleetResult.isEmpty {
-                            Text(fleetResult).font(.caption.bold()).monospacedDigit()
-                                .foregroundStyle(fleetResult.hasPrefix("HTTP 2") ? .green : .red)
+                    HStack(spacing: 8) {
+                        ForEach(JudgeProviderPreset.allCases) { preset in
+                            let active = settings.judgeProvider == preset
+                            Button { settings.applyJudgePreset(preset) } label: {
+                                Text(preset.displayName).font(.caption2.bold()).foregroundStyle(active ? .white : .secondary)
+                                    .lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity, minHeight: 36)
+                                    .background((active ? Color.teal : Color.white).opacity(active ? 0.24 : 0.07), in: RoundedRectangle(cornerRadius: 10))
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(active ? Color.teal : Color.white.opacity(0.1), lineWidth: active ? 1.2 : 0.7))
+                            }.buttonStyle(.plain).accessibilityIdentifier("judgePreset.\(preset.rawValue)")
                         }
                     }
+                    .animation(.snappy(duration: 0.2), value: settings.judgeProvider)
+                    TextField(settings.judgeProvider.defaultURL.isEmpty ? "http://host:8611/v1/systemone" : settings.judgeProvider.defaultURL, text: $settings.fleetJudgeURL)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
+                    TextField(settings.judgeProvider.defaultModel, text: $settings.judgeModel)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
+                    SecureField("API Key (Keychain \u{2014} required for JEV Cloud, optional for local)", text: $settings.judgeAPIKey).textFieldStyle(.roundedBorder).focused($isInputFocused)
+                    HStack {
+                        Button(testingFleet ? "Testing\u{2026}" : "Test Judge") {
+                            testingFleet = true
+                            Task { judgeResult = await slopBrain.testFleetJudge(settings: settings); fleetResult = judgeResult; testingFleet = false }
+                        }.buttonStyle(.bordered).disabled(testingFleet)
+                        if !judgeResult.isEmpty { Text(judgeResult).font(.caption.bold()).monospacedDigit().foregroundStyle(judgeResult.hasPrefix("OK") || judgeResult.hasPrefix("HTTP 2") ? .green : .red) }
+                    }
+                    Text(settings.isJudgeConfigured ? "Configured: \(settings.effectiveJudgeModel) @ \(settings.effectiveJudgeURL)" : "Not configured \u{2014} Auto falls back to BYO Model, then Heuristic.").font(.caption2).foregroundStyle(.secondary)
                 }
                 CardSection(title: "BYO Model", icon: "cpu") {
                     HStack(spacing: 8) {
@@ -1176,16 +1246,12 @@ struct ControlPlaneView: View {
                         }
                     }
                 }
+                    }
+                }
+                .accessibilityIdentifier("advancedAI.disclosure")
                 CardSection(title: "Slop Taste Prompt", icon: "text.quote") {
                     TextEditor(text: $settings.aiSlopPrompt).frame(minHeight: 90)
                         .padding(8).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 10))
-                    HStack {
-                        Text("AI Threshold").font(.subheadline).foregroundStyle(.white)
-                        Spacer()
-                        Text("\(Int((settings.aiSlopThreshold * 100).rounded()))%").font(.caption.bold()).monospacedDigit()
-                            .padding(.horizontal, 8).padding(.vertical, 4).background(Color.purple.opacity(0.15), in: Capsule()).foregroundStyle(.purple)
-                    }
-                    Slider(value: $settings.aiSlopThreshold, in: 0.50...0.95, step: 0.01)
                     Button("Clear AI Cache") { slopBrain.clearCache() }.buttonStyle(.bordered)
                 }
             }
@@ -1194,6 +1260,12 @@ struct ControlPlaneView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
+        .onAppear {
+            if settings.aiEngine == .fleetJudge || settings.aiEngine == .byoOpenAI
+                || settings.isJudgeConfigured || !settings.byoBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                showAdvancedAI = true
+            }
+        }
     }
 
     // MARK: - Digest
@@ -1555,6 +1627,63 @@ struct AddCustomListSheet: View {
             .navigationTitle("New List")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+// MARK: - Native Clean List Feed
+
+struct NativeListFeedView: View {
+    let list: TopicFollowList
+    @ObservedObject var topicLists: TopicListsManager
+    let videoDownloader: VideoDownloader
+    var onOpenURL: (URL) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 12) {
+                    if topicLists.isLoadingNativeFeed {
+                        ProgressView("Loading native feed…").padding()
+                    }
+                    if let err = topicLists.nativeFeedError, !err.isEmpty {
+                        Text(err).font(.caption).foregroundStyle(xgateAmber).padding()
+                    }
+                    if topicLists.nativeFeedTweets.isEmpty && !topicLists.isLoadingNativeFeed {
+                        Text("No posts yet. The feed loads live from X (Latest) for \\(list.handles.count) accounts.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(topicLists.nativeFeedTweets) { tweet in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Text(tweet.displayName).font(.subheadline.bold()).foregroundStyle(.white).lineLimit(1)
+                                Text("@\\(tweet.handle)").font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                if !tweet.createdAt.isEmpty { Text(tweet.createdAt).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                            }
+                            Button { if let url = URL(string: tweet.url) { onOpenURL(url) } } label: {
+                                Text(tweet.text).font(.subheadline).foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .leading)
+                            }.buttonStyle(.plain)
+                            HStack(spacing: 14) {
+                                Text("\\(tweet.likes) likes").font(.caption2).foregroundStyle(.secondary)
+                                Text("\\(tweet.retweets) reposts").font(.caption2).foregroundStyle(.secondary)
+                                Text("\\(tweet.views) views").font(.caption2).foregroundStyle(.secondary)
+                                Spacer()
+                                if let videoUrl = tweet.videoUrl, !videoUrl.isEmpty {
+                                    Button { Task { await videoDownloader.downloadAndSave(urlString: videoUrl, tweetId: tweet.id, handle: tweet.handle, label: tweet.videoLabel ?? "HD", saveToPhotos: true) } } label: {
+                                        Image(systemName: "arrow.down.circle.fill").font(.title3).foregroundStyle(.blue)
+                                    }.buttonStyle(.plain).accessibilityLabel("Download video").accessibilityIdentifier("downloadVideo.nativeFeed")
+                                }
+                            }
+                        }.padding(12).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.07)))
+                    }
+                }.padding(16)
+            }
+            .background(Color.black)
+            .navigationTitle(list.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .onAppear { topicLists.loadNativeFeed(for: list) }
         }
         .preferredColorScheme(.dark)
     }

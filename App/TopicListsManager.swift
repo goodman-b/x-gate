@@ -1,5 +1,8 @@
 import Foundation
 import Combine
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
     var id: String = UUID().uuidString
@@ -72,6 +75,68 @@ struct AccountSuggestion: Identifiable, Hashable, Sendable {
     let signalScore: Double
 }
 
+
+struct TopicSearchRequest: Equatable, Sendable {
+    let id: String
+    let query: String
+    let products: [String]
+    let count: Int
+    var isNativeFeed: Bool = false
+    var listId: String? = nil
+}
+
+struct DiscoveredAccount: Identifiable, Hashable, Sendable {
+    var id: String { handle }
+    let handle: String
+    let displayName: String
+    let bio: String
+    let followers: Int
+    let verified: Bool
+    let sampleTweets: [NativeFeedTweet]
+    let whyFollow: String
+    let score: Double
+}
+
+struct NativeFeedTweet: Identifiable, Hashable, Sendable {
+    let id: String
+    let handle: String
+    let displayName: String
+    let bio: String
+    let text: String
+    let likes: Int
+    let retweets: Int
+    let views: Int
+    let createdAt: String
+    let url: String
+    let videoUrl: String?
+    let videoLabel: String?
+}
+
+private struct SearchUserPayload: Decodable {
+    let handle: String?
+    let name: String?
+    let bio: String?
+    let followers: Int?
+    let verified: Bool?
+    let sampleTweets: [SearchTweetPayload]?
+}
+private struct SearchTweetPayload: Decodable {
+    let id: String?
+    let handle: String?
+    let name: String?
+    let bio: String?
+    let followers: Int?
+    let text: String?
+    let likes: Int?
+    let retweets: Int?
+    let views: Int?
+    let createdAt: String?
+    let url: String?
+    let videoUrl: String?
+    let videoResolution: String?
+    enum CodingKeys: String, CodingKey { case id, handle, name, bio, followers, text, likes, retweets, views, createdAt, url, videoUrl, videoResolution }
+}
+
 @MainActor
 final class TopicListsManager: ObservableObject {
     @Published var lists: [TopicFollowList] = [] {
@@ -80,6 +145,17 @@ final class TopicListsManager: ObservableObject {
     @Published var suggestions: [AccountSuggestion] = []
     @Published var lastDiscoveryTopic: String = ""
     @Published var discoverTopic: String = ""
+    @Published var pendingSearchRequest: TopicSearchRequest?
+    @Published var isSearchingTopic: Bool = false
+    @Published var searchError: String?
+    @Published var discoveredAccounts: [DiscoveredAccount] = []
+    @Published var nativeFeedTweets: [NativeFeedTweet] = []
+    @Published var isLoadingNativeFeed: Bool = false
+    @Published var nativeFeedError: String?
+    private var searchTimeoutTask: Task<Void, Never>?
+    private var activeRequestId: String?
+    private var lastSearchSettings: FilterSettings?
+    private var fallbackTweets: [OrganicTweet] = []
 
     private let defaults = UserDefaults.standard
     private let storageKey = "xgate.topicFollowLists"
@@ -218,6 +294,183 @@ final class TopicListsManager: ObservableObject {
             if $0.organicCount != $1.organicCount { return $0.organicCount > $1.organicCount }
             return $0.handle < $1.handle
         }.prefix(15))
+    }
+
+
+    // MARK: - Background GraphQL search bus
+
+    func discoverTopicLive(query: String, settings: FilterSettings, fallback: [OrganicTweet] = []) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        discoverTopic = q; lastDiscoveryTopic = q; lastSearchSettings = settings; fallbackTweets = fallback
+        let req = TopicSearchRequest(id: UUID().uuidString, query: q, products: ["Top", "People"], count: 25)
+        activeRequestId = req.id
+        searchTimeoutTask?.cancel()
+        isLoadingNativeFeed = false
+        pendingSearchRequest = req; isSearchingTopic = true; searchError = nil
+        scheduleSearchTimeout(for: req, settings: settings)
+    }
+
+    func loadNativeFeed(for list: TopicFollowList) {
+        let handles = Array(TopicFollowList.normalize(list.handles).prefix(15))
+        guard !handles.isEmpty else { nativeFeedError = "Add at least one @handle to this list first."; return }
+        let query = "(" + handles.map { "from:\($0)" }.joined(separator: " OR ") + ")"
+        let req = TopicSearchRequest(id: UUID().uuidString, query: query, products: ["Latest"], count: 30, isNativeFeed: true, listId: list.id)
+        activeRequestId = req.id
+        searchTimeoutTask?.cancel()
+        isSearchingTopic = false
+        pendingSearchRequest = req; isLoadingNativeFeed = true; nativeFeedError = nil; nativeFeedTweets = []
+        scheduleSearchTimeout(for: req, settings: nil)
+    }
+
+    private func scheduleSearchTimeout(for req: TopicSearchRequest, settings: FilterSettings?) {
+        searchTimeoutTask?.cancel()
+        searchTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled, let self, self.pendingSearchRequest?.id == req.id else { return }
+            if req.isNativeFeed {
+                self.isLoadingNativeFeed = false
+                self.nativeFeedError = "Sign in to x.com to search live X accounts"
+            } else {
+                self.isSearchingTopic = false
+                self.searchError = "Sign in to x.com to search live X accounts"
+                // Local buffer fallback: only show keyword matches, never unrelated Home accounts.
+                if !self.fallbackTweets.isEmpty {
+                    self.discoverAccounts(for: req.query, from: self.fallbackTweets, blockedEvents: [], mutedHandles: [])
+                    self.discoveredAccounts = self.suggestions.compactMap { sug in
+                        guard !sug.matchedTerms.isEmpty else { return nil }
+                        return DiscoveredAccount(handle: sug.handle, displayName: sug.displayName, bio: sug.bio, followers: 0, verified: false, sampleTweets: [], whyFollow: "Active on \(req.query) in your collected feed (\(sug.matchedTerms.joined(separator: ", "))).", score: sug.signalScore)
+                    }
+                }
+            }
+            self.pendingSearchRequest = nil
+        }
+    }
+
+    func handleSearchResult(_ body: [String: Any]) {
+        guard let requestId = body["requestId"] as? String, let req = pendingSearchRequest, req.id == requestId else { return }
+        searchTimeoutTask?.cancel()
+        pendingSearchRequest = nil
+        let ok = body["ok"] as? Bool ?? false
+        let status = body["status"] as? Int ?? 0
+        let error = body["error"] as? String
+        guard ok, status == 0 || (200..<300).contains(status) else {
+            if req.isNativeFeed { isLoadingNativeFeed = false; nativeFeedError = error ?? "Search failed (HTTP \(status)). Sign in to x.com to search live X accounts." }
+            else { isSearchingTopic = false; searchError = error ?? "Search failed (HTTP \(status)). Sign in to x.com to search live X accounts." }
+            return
+        }
+        let users = decodeArray(SearchUserPayload.self, from: body["users"])
+        let tweets = decodeArray(SearchTweetPayload.self, from: body["tweets"])
+        let feedTweets = tweets.compactMap { Self.nativeTweet(from: $0) }
+        if req.isNativeFeed {
+            isLoadingNativeFeed = false; nativeFeedTweets = feedTweets; nativeFeedError = feedTweets.isEmpty ? "No recent posts from these accounts." : nil
+            return
+        }
+        isSearchingTopic = false
+        // Merge tweet authors not present as People users.
+        var byHandle: [String: SearchUserPayload] = [:]
+        for u in users { if let h = u.handle, !h.isEmpty { byHandle[TopicFollowList.normalize(h)] = u } }
+        for t in tweets { let h = TopicFollowList.normalize(t.handle ?? ""); if !h.isEmpty, byHandle[h] == nil { byHandle[h] = SearchUserPayload(handle: t.handle, name: t.name, bio: t.bio, followers: t.followers, verified: nil, sampleTweets: [t]) } }
+        let keywords = Self.topicKeywords(for: req.query)
+        var candidates: [DiscoveredAccount] = []
+        for (handle, u) in byHandle {
+            guard TopicFollowList.isValidHandle(handle) else { continue }
+            let samples = (u.sampleTweets ?? []).compactMap { Self.nativeTweet(from: $0) } + feedTweets.filter { TopicFollowList.normalize($0.handle) == handle }.prefix(3)
+            let hay = ([u.name ?? "", u.bio ?? "", handle] + samples.map(\.text)).joined(separator: " ").lowercased()
+            let matched = keywords.filter { Self.containsKeyword($0, in: hay) }
+            guard !keywords.isEmpty ? !matched.isEmpty : true else { continue } // honest empty state: no unrelated filler
+            let score = Double(matched.count) * 5 + min(3.0, log10(Double(max(u.followers ?? 0, 0)) + 1)) + min(2.0, Double(samples.count))
+            candidates.append(DiscoveredAccount(handle: handle, displayName: u.name ?? handle, bio: u.bio ?? "", followers: u.followers ?? 0, verified: u.verified ?? false, sampleTweets: Array(samples.prefix(3)), whyFollow: Self.heuristicWhy(handle: handle, matched: matched, bio: u.bio ?? "", query: req.query), score: score))
+        }
+        candidates.sort { $0.score != $1.score ? $0.score > $1.score : $0.handle < $1.handle }
+        let top = Array(candidates.prefix(10))
+        // Publish heuristic results immediately so the UI (and synchronous
+        // callers/tests) see results without waiting for BYO ranking.
+        discoveredAccounts = top
+        suggestions = top.map { candidate in
+            AccountSuggestion(handle: candidate.handle, displayName: candidate.displayName, bio: candidate.bio, sampleText: candidate.sampleTweets.first?.text ?? "", sampleURL: candidate.sampleTweets.first?.url ?? "", organicCount: candidate.sampleTweets.count, matchedTerms: keywords.filter { kw in Self.containsKeyword(kw, in: (candidate.bio + " " + candidate.displayName).lowercased()) }, signalScore: candidate.score)
+        }
+        if top.isEmpty { searchError = "No accounts matched “\(req.query)” — try adding a keyword, e.g. \"\(req.query) GPU\" or \"\(req.query) benchmarks\"." }
+        // BYO ranking is best-effort and async: refresh only if this
+        // search is still the active one when it completes.
+        if let settings = lastSearchSettings, Self.byoConfigured(settings) {
+            let reqId = req.id
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let ranked = await self.awaitRankWithBYO(top, query: req.query, settings: settings)
+                guard self.activeRequestId == reqId else { return }
+                self.discoveredAccounts = ranked
+                self.suggestions = ranked.map { candidate in
+                    AccountSuggestion(handle: candidate.handle, displayName: candidate.displayName, bio: candidate.bio, sampleText: candidate.sampleTweets.first?.text ?? "", sampleURL: candidate.sampleTweets.first?.url ?? "", organicCount: candidate.sampleTweets.count, matchedTerms: keywords.filter { kw in Self.containsKeyword(kw, in: (candidate.bio + " " + candidate.displayName).lowercased()) }, signalScore: candidate.score)
+                }
+            }
+        }
+    }
+
+    private func decodeArray<T: Decodable>(_ type: T.Type, from value: Any?) -> [T] {
+        guard let array = value as? [Any], let data = try? JSONSerialization.data(withJSONObject: array) else { return [] }
+        return (try? JSONDecoder().decode([T].self, from: data)) ?? []
+    }
+
+    private static func nativeTweet(from p: SearchTweetPayload) -> NativeFeedTweet? {
+        guard let id = p.id, !id.isEmpty, let handle = p.handle, !handle.isEmpty else { return nil }
+        let video = (p.videoUrl?.isEmpty == false) ? p.videoUrl : nil
+        return NativeFeedTweet(id: id, handle: handle, displayName: p.name ?? handle, bio: p.bio ?? "", text: p.text ?? "", likes: p.likes ?? 0, retweets: p.retweets ?? 0, views: p.views ?? 0, createdAt: p.createdAt ?? "", url: p.url ?? "https://x.com/\(handle)/status/\(id)", videoUrl: video, videoLabel: p.videoResolution?.isEmpty == false ? p.videoResolution : nil)
+    }
+
+    private static func heuristicWhy(handle: String, matched: [String], bio: String, query: String) -> String {
+        if !matched.isEmpty { return "Posts about \(matched.prefix(3).joined(separator: ", ")) — a genuine \(query) voice, not a generic feed account." }
+        if !bio.isEmpty { return "Bio suggests real \(query) work: \(String(bio.prefix(80)))." }
+        return "Active \(query) account worth a look — verify their recent posts before adding."
+    }
+
+    private static func byoConfigured(_ s: FilterSettings) -> Bool {
+        !s.byoBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !s.byoModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func awaitRankWithBYO(_ candidates: [DiscoveredAccount], query: String, settings: FilterSettings) async -> [DiscoveredAccount] {
+        // Best-effort BYO ranking; any failure keeps heuristic order + rationale.
+        guard let url = Self.byoChatURL(base: settings.byoBaseURL, anthropic: settings.byoProvider == .anthropic) else { return candidates }
+        let isAnthropic = settings.byoProvider == .anthropic
+        let candidateDicts: [[String: Any]] = candidates.map { ["handle": $0.handle, "name": $0.displayName, "bio": String($0.bio.prefix(200)), "followers": $0.followers, "samples": $0.sampleTweets.prefix(2).map { String($0.text.prefix(200)) }] }
+        let candidateJSON = (try? JSONSerialization.data(withJSONObject: ["topic": query, "candidates": candidateDicts])) .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let payload: [String: Any] = [
+            "model": settings.byoModel, "max_tokens": 1024, "temperature": 0,
+            "messages": [["role": "system", "content": "Rank genuine experts/builders for the topic. Return only JSON rankings with handle and one-sentence why. Use only supplied handles."],
+                         ["role": "user", "content": candidateJSON]]
+        ]
+        var bodyDict = payload
+        if isAnthropic { bodyDict = ["model": settings.byoModel, "max_tokens": 1024, "temperature": 0, "system": "Rank genuine experts/builders. Return only JSON rankings with handle and one-sentence why.", "messages": [["role": "user", "content": candidateJSON]]] }
+        guard let body = try? JSONSerialization.data(withJSONObject: bodyDict) else { return candidates }
+        var req = URLRequest(url: url); req.httpMethod = "POST"; req.timeoutInterval = 10; req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = body
+        if isAnthropic { if !settings.byoAPIKey.isEmpty { req.setValue(settings.byoAPIKey, forHTTPHeaderField: "x-api-key") }; req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version") } else if !settings.byoAPIKey.isEmpty { req.setValue("Bearer \(settings.byoAPIKey)", forHTTPHeaderField: "Authorization") }
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return candidates }
+            let content: String?
+            if isAnthropic, let arr = json["content"] as? [[String: Any]] { content = arr.first(where: { $0["type"] as? String == "text" })?["text"] as? String }
+            else if let choices = json["choices"] as? [[String: Any]], let msg = choices.first?["message"] as? [String: Any] { content = msg["content"] as? String }
+            else { content = nil }
+            guard let content, let start = content.firstIndex(of: "{"), let end = content.lastIndex(of: "}"), let parsed = try? JSONSerialization.jsonObject(with: Data(content[start...end].utf8)) as? [String: Any], let rankings = parsed["rankings"] as? [[String: Any]] else { return candidates }
+            var byHandle: [String: String] = [:]; for r in rankings { if let h = r["handle"] as? String, let w = r["why"] as? String, !w.isEmpty { byHandle[TopicFollowList.normalize(h)] = w } }
+            let ranked = candidates.filter { byHandle[TopicFollowList.normalize($0.handle)] != nil }.map { c -> DiscoveredAccount in var copy = c; copy = DiscoveredAccount(handle: c.handle, displayName: c.displayName, bio: c.bio, followers: c.followers, verified: c.verified, sampleTweets: c.sampleTweets, whyFollow: byHandle[TopicFollowList.normalize(c.handle)] ?? c.whyFollow, score: c.score); return copy }
+            let rest = candidates.filter { byHandle[TopicFollowList.normalize($0.handle)] == nil }
+            return Array((ranked + rest).prefix(10))
+        } catch { return candidates }
+    }
+
+    private static func byoChatURL(base: String, anthropic: Bool) -> URL? {
+        var b = base.trimmingCharacters(in: .whitespacesAndNewlines); while b.hasSuffix("/") { b.removeLast() }
+        let suffix = anthropic ? "/messages" : "/chat/completions"
+        if b.hasSuffix(suffix) { return URL(string: b) }
+        if b.hasSuffix("/v1") || b.hasSuffix("/openai") { return URL(string: b + suffix) }
+        return URL(string: b + "/v1" + suffix)
+    }
+
+    static func formatFollowerCount(_ n: Int) -> String {
+        if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000).replacingOccurrences(of: ".0", with: "") }
+        if n >= 1_000 { return String(format: "%.1fK", Double(n) / 1_000).replacingOccurrences(of: ".0", with: "") }
+        return "\(n)"
     }
 
     // MARK: - CRUD

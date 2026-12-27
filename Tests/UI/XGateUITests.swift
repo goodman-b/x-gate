@@ -17,6 +17,8 @@ final class XGateUITests: XCTestCase {
     }
 
     private func pillButton(in app: XCUIApplication) -> XCUIElement {
+        let identified = app.buttons["openControlPlane"]
+        if identified.waitForExistence(timeout: 2) { return identified }
         let candidates: [XCUIElementQuery] = [
             app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Live controls")),
             app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "AI controls")),
@@ -27,6 +29,22 @@ final class XGateUITests: XCTestCase {
             if first.waitForExistence(timeout: 2) { return first }
         }
         return candidates[0].firstMatch
+    }
+
+    @discardableResult
+    private func openControlPlane(_ app: XCUIApplication) -> Bool {
+        for _ in 0..<3 {
+            let identified = app.buttons["openControlPlane"]
+            if identified.waitForExistence(timeout: 10) {
+                identified.tap()
+                if app.tabBars.buttons["Live"].waitForExistence(timeout: 5) { return true }
+            }
+            let pill = pillButton(in: app)
+            guard pill.waitForExistence(timeout: 10) else { continue }
+            pill.tap()
+            if app.tabBars.buttons["Live"].waitForExistence(timeout: 5) { return true }
+        }
+        return false
     }
 
     private func tapTab(_ app: XCUIApplication, title: String) {
@@ -42,8 +60,7 @@ final class XGateUITests: XCTestCase {
         XCTAssertTrue(waitFor(pillButton(in: app)), "Floating pill button not found")
         capture(app, name: "01-launch.png")
 
-        pillButton(in: app).tap()
-        XCTAssertTrue(waitFor(app.tabBars.buttons["Live"]), "Control plane did not open")
+        XCTAssertTrue(openControlPlane(app), "Control plane did not open")
         capture(app, name: "02-live.png")
 
         tapTab(app, title: "Filters")
@@ -63,6 +80,23 @@ final class XGateUITests: XCTestCase {
 
         tapTab(app, title: "AI Brain")
         capture(app, name: "05-ai-brain.png")
+
+        let jevPreset = app.descendants(matching: .any)["judgePreset.jev_cloud"]
+        let customPreset = app.descendants(matching: .any)["judgePreset.custom"]
+        if !jevPreset.waitForExistence(timeout: 2) {
+            let disclosureCandidates: [XCUIElement] = [
+                app.descendants(matching: .any)["advancedAI.disclosure"],
+                app.buttons["Advanced · External AI & APIs"],
+                app.staticTexts["Advanced · External AI & APIs"]
+            ]
+            for candidate in disclosureCandidates where candidate.waitForExistence(timeout: 3) {
+                candidate.tap()
+                break
+            }
+        }
+        XCTAssertTrue(waitFor(jevPreset), "JEV Cloud judge preset not found in Advanced disclosure")
+        XCTAssertTrue(waitFor(customPreset), "Custom judge preset not found in Advanced disclosure")
+        capture(app, name: "05b-ai-brain-advanced.png")
 
         tapTab(app, title: "Digest")
         capture(app, name: "06-digest.png")

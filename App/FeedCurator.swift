@@ -174,7 +174,7 @@ final class FeedCurator: ObservableObject {
         statusMessage = "Curating \(newest.count) posts…"
 
         var curated: [CuratedSection] = []
-        var backend = "Local"
+        var backend = "Local On-Device Curator"
         let isAnthropic = xgateCuratorIsAnthropic(settings.byoBaseURL, provider: settings.byoProvider)
         let byoPath = isAnthropic ? "/messages" : "/chat/completions"
         let hasBYO = !settings.byoBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -208,23 +208,23 @@ final class FeedCurator: ObservableObject {
             if !byoResults.isEmpty { curated = byoResults; backend = "BYO Model" }
             else {
                 curated = localCuration(newest, topics: topics)
-                backend = "Local"
+                backend = "Local On-Device Curator"
                 statusMessage = "BYO curation failed; using local curation."
             }
         case .fleetJudge, .off:
             curated = localCuration(newest, topics: topics)
-            backend = "Local"
+            backend = "Local On-Device Curator"
         }
         if curated.isEmpty {
             curated = localCuration(newest, topics: topics)
-            backend = "Local"
+            backend = "Local On-Device Curator"
         }
         activeEngineLabel = backend
         sections = curated
         lastCuratedAt = Date()
-        if !(settings.aiEngine == .byoOpenAI && backend == "Local") {
-            statusMessage = backend == "Local"
-                ? "Curated locally · \(curated.count) section\(curated.count == 1 ? "" : "s")"
+        if !(settings.aiEngine == .byoOpenAI && backend.hasPrefix("Local")) {
+            statusMessage = backend.hasPrefix("Local")
+                ? "Curated with Local On-Device Curator · \(curated.count) section\(curated.count == 1 ? "" : "s")"
                 : "Curated \(curated.count) section\(curated.count == 1 ? "" : "s") · \(backend)"
         }
     }
@@ -288,9 +288,12 @@ final class FeedCurator: ObservableObject {
             }
             let picks = selected.map { rankedTweet -> CuratedPick in
                 let tweet = rankedTweet.tweet
-                let evidence = rankedTweet.matches.isEmpty
+                var evidence = rankedTweet.matches.isEmpty
                     ? "Strong organic engagement"
                     : "Matches " + rankedTweet.matches.prefix(3).joined(separator: ", ")
+                if !tweet.bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    evidence += " · Bio: \(xgateCuratorLimited(tweet.bio, to: 80))"
+                }
                 return CuratedPick(id: tweet.id, handle: tweet.handle,
                                    whyItMatters: "\(evidence) · \(tweet.likes) likes · \(tweet.views) views",
                                    snippet: xgateCuratorLimited(tweet.text, to: 280), url: tweet.url)

@@ -176,6 +176,94 @@ final class TelemetryAndSettingsTests: XCTestCase {
         XCTAssertFalse(exported.contains("byoAPIKey"))
         XCTAssertFalse(exported.contains("telemetrySecret"))
     }
+
+    func testJudgeProviderPresetsAndURLNormalization() {
+        let settings = FilterSettings()
+        settings.applyJudgePreset(.jevCloud)
+        XCTAssertEqual(settings.judgeProvider, .jevCloud)
+        XCTAssertEqual(settings.fleetJudgeURL, "https://api.typesafe.ai/v1/systemone")
+        XCTAssertEqual(settings.judgeModel, "jev-latest")
+
+        settings.applyJudgePreset(.custom)
+        XCTAssertEqual(settings.judgeProvider, .custom)
+        XCTAssertEqual(settings.fleetJudgeURL, "")
+        XCTAssertEqual(settings.judgeModel, "judge")
+
+        settings.judgeProvider = .custom
+        settings.judgeModel = ""
+        settings.fleetJudgeURL = "http://host:8611"
+        XCTAssertEqual(settings.effectiveJudgeURL, "http://host:8611/v1/systemone")
+        XCTAssertEqual(settings.effectiveJudgeModel, "judge")
+
+        settings.fleetJudgeURL = "https://api.typesafe.ai"
+        XCTAssertEqual(settings.effectiveJudgeURL, "https://api.typesafe.ai/v1/systemone")
+        XCTAssertEqual(settings.effectiveJudgeModel, "jev-latest")
+
+        settings.fleetJudgeURL = "http://host:8611/v1"
+        XCTAssertEqual(settings.effectiveJudgeURL, "http://host:8611/v1/systemone")
+        settings.fleetJudgeURL = "http://host:8611/v1/"
+        XCTAssertEqual(settings.effectiveJudgeURL, "http://host:8611/v1/systemone")
+        settings.fleetJudgeURL = "http://host:8611/v1/systemone/"
+        XCTAssertEqual(settings.effectiveJudgeURL, "http://host:8611/v1/systemone")
+        settings.judgeModel = "explicit-model"
+        XCTAssertEqual(settings.effectiveJudgeModel, "explicit-model")
+        settings.judgeModel = ""
+
+        settings.judgeProvider = .jevCloud
+        settings.fleetJudgeURL = "https://api.typesafe.ai/v1/systemone"
+        settings.judgeAPIKey = ""
+        XCTAssertFalse(settings.isJudgeConfigured)
+        settings.judgeAPIKey = "jev-test-key"
+        XCTAssertTrue(settings.isJudgeConfigured)
+
+        settings.judgeProvider = .custom
+        settings.judgeAPIKey = ""
+        settings.fleetJudgeURL = "http://host:8611"
+        XCTAssertTrue(settings.isJudgeConfigured)
+        settings.fleetJudgeURL = ""
+        XCTAssertFalse(settings.isJudgeConfigured)
+        defer { settings.judgeAPIKey = "" }
+    }
+
+    func testExportConfigJSONNeverExportsJudgeAPIKey() {
+        let settings = FilterSettings()
+        settings.applyJudgePreset(.jevCloud)
+        settings.judgeAPIKey = "unit-test-judge-secret-value"
+        settings.byoAPIKey = "unit-test-byo-secret-value-2"
+        settings.telemetrySecret = "unit-test-clickhouse-password-value"
+        defer {
+            settings.judgeAPIKey = ""
+            settings.byoAPIKey = ""
+            settings.telemetrySecret = ""
+        }
+        let exported = settings.exportConfigJSON()
+        XCTAssertFalse(exported.contains("unit-test-judge-secret-value"))
+        XCTAssertFalse(exported.contains("unit-test-byo-secret-value-2"))
+        XCTAssertFalse(exported.contains("unit-test-clickhouse-password-value"))
+        XCTAssertFalse(exported.contains("judgeAPIKey"))
+        XCTAssertFalse(exported.contains("byoAPIKey"))
+        XCTAssertFalse(exported.contains("telemetrySecret"))
+        XCTAssertTrue(exported.contains("jev_cloud"))
+        XCTAssertTrue(exported.contains("jev-latest"))
+
+        let restored = FilterSettings()
+        XCTAssertTrue(restored.importConfigJSON(exported))
+        XCTAssertEqual(restored.judgeProvider, .jevCloud)
+        XCTAssertEqual(restored.judgeModel, "jev-latest")
+        XCTAssertEqual(restored.fleetJudgeURL, "https://api.typesafe.ai/v1/systemone")
+    }
+
+    func testOrganicTweetFollowersDecoding() throws {
+        let base = #"{"id":"ft1","handle":"gpuvoice","displayName":"GPU Voice","bio":"GPU engineering","text":"RDNA benchmarks in detail","isBlue":false,"isReply":false,"isRepost":false,"isQuote":false,"hasMedia":false,"hasCommunityNote":false,"likes":12,"views":300,"createdAt":"2026-01-01","url":"https://x.com/gpuvoice/status/ft1"}"#
+        let withFollowers = base.replacingOccurrences(of: "\"url\":", with: "\"followers\":12500,\"url\":" )
+        let decodedWith = try JSONDecoder().decode(OrganicTweet.self, from: Data(withFollowers.utf8))
+        XCTAssertEqual(decodedWith.followers, 12500)
+        XCTAssertEqual(decodedWith.handle, "gpuvoice")
+        let decodedWithout = try JSONDecoder().decode(OrganicTweet.self, from: Data(base.utf8))
+        XCTAssertNil(decodedWithout.followers)
+        XCTAssertEqual(decodedWithout.id, "ft1")
+        XCTAssertEqual(decodedWithout.surface, "unknown")
+    }
 }
 
 @MainActor
@@ -217,11 +305,52 @@ final class AIBrainAndCuratorTests: XCTestCase {
         XCTAssertTrue(SlopBrain.meaningfulTextQualifies("A detailed post about GPU inference, model training, and serving real clusters."))
     }
 
+    func testAIEngineModeNamesAndAutoDescription() {
+        XCTAssertEqual(AIEngineMode.appleIntelligence.displayName, "Apple Intelligence")
+        XCTAssertTrue(AIEngineMode.auto.detail.contains("Apple Intelligence"))
+        XCTAssertEqual(AIEngineMode.allCases, [.auto, .fleetJudge, .appleIntelligence, .byoOpenAI, .off])
+        XCTAssertEqual(AIEngineMode.auto.displayName, "Auto")
+        XCTAssertEqual(AIEngineMode.off.displayName, "Heuristic Only")
+    }
+
+    func testSystemOneWireRequestAndResponseSchema() throws {
+        let body = FleetJudgeClient.buildSystemOneBody(model: "jev-latest", text: "Comment AI for a free prompt pack", instruction: "Flag engagement bait.")
+        XCTAssertEqual(body["model"] as? String, "jev-latest")
+        XCTAssertEqual(body["state"] as? String, "Comment AI for a free prompt pack")
+        XCTAssertNil(body["input"])
+        XCTAssertNil(body["instruction"])
+        XCTAssertNil(body["mode"])
+        XCTAssertNil(body["context"])
+        let questions = try XCTUnwrap(body["questions"] as? [String: Any])
+        let slop = try XCTUnwrap(questions["slop"] as? [String: Any])
+        XCTAssertEqual(slop["type"] as? String, "noul")
+        XCTAssertEqual(slop["instructions"] as? String, "Flag engagement bait.")
+        XCTAssertNil(slop["instruction"])
+        XCTAssertNil(slop["input"])
+
+        let cloudJSON = #"{"model":"jev-1.14.0","answers":{"slop":{"type":"noul","noul":0.98}},"usage":{"input_tokens":322,"output_tokens":21}}"#
+        let cloud = try JSONDecoder().decode(SystemOneResponse.self, from: Data(cloudJSON.utf8))
+        XCTAssertEqual(cloud.model, "jev-1.14.0")
+        XCTAssertEqual(cloud.answers?["slop"]?.type, "noul")
+        XCTAssertEqual(cloud.answers?["slop"]?.noul ?? -1, 0.98, accuracy: 0.0001)
+        XCTAssertNil(cloud.answers?["slop"]?.confidence)
+        XCTAssertNil(cloud.usage?.upstream)
+        XCTAssertNil(cloud.usage?.latency_ms)
+
+        let selfHostedJSON = #"{"model":"basal-omni-1.14.0","answers":{"slop":{"type":"noul","noul":0.06,"confidence":0.94}},"usage":{"upstream":"basal","latency_ms":24}}"#
+        let local = try JSONDecoder().decode(SystemOneResponse.self, from: Data(selfHostedJSON.utf8))
+        XCTAssertEqual(local.model, "basal-omni-1.14.0")
+        XCTAssertEqual(local.answers?["slop"]?.noul ?? -1, 0.06, accuracy: 0.0001)
+        XCTAssertEqual(local.answers?["slop"]?.confidence ?? -1, 0.94, accuracy: 0.0001)
+        XCTAssertEqual(local.usage?.upstream, "basal")
+        XCTAssertEqual(local.usage?.latency_ms ?? -1, 24, accuracy: 0.0001)
+    }
+
     func testCuratorOffAndFleetJudgeUseLocalEngine() async {
         for engine in [AIEngineMode.off, .fleetJudge] {
             let curator = FeedCurator()
             await curator.curate(tweets: curatorTweets(), settings: curatorSettings(engine: engine))
-            XCTAssertEqual(curator.activeEngineLabel, "Local", "engine \(engine) must stay local")
+            XCTAssertEqual(curator.activeEngineLabel, "Local On-Device Curator", "engine \(engine) must stay local")
             XCTAssertFalse(curator.sections.isEmpty)
         }
     }
@@ -238,7 +367,7 @@ final class AIBrainAndCuratorTests: XCTestCase {
         settings.byoModel = ""
         let curator = FeedCurator()
         await curator.curate(tweets: curatorTweets(), settings: settings)
-        XCTAssertEqual(curator.activeEngineLabel, "Local")
+        XCTAssertEqual(curator.activeEngineLabel, "Local On-Device Curator")
         XCTAssertFalse(curator.sections.isEmpty)
         XCTAssertTrue(curator.statusMessage.contains("BYO curation failed"))
     }
@@ -299,6 +428,87 @@ final class TopicListsAndFilterListsTests: XCTestCase {
         let items = URLComponents(url: url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
         XCTAssertEqual(items.first(where: { $0.name == "q" })?.value, "(from:karpathy OR from:user_123)")
         XCTAssertEqual(items.first(where: { $0.name == "f" })?.value, "live")
+    }
+
+    func testDiscoverTopicLiveCreatesSearchRequestAndFiltersUnmatched() {
+        let settings = FilterSettings()
+        settings.byoBaseURL = ""
+        settings.byoModel = ""
+        let manager = TopicListsManager()
+        manager.discoverTopicLive(query: "RDNA R9700", settings: settings)
+        let request = try? XCTUnwrap(manager.pendingSearchRequest)
+        XCTAssertNotNil(request)
+        XCTAssertEqual(request?.query, "RDNA R9700")
+        XCTAssertEqual(request?.products, ["Top", "People"])
+        XCTAssertEqual(request?.count, 25)
+        XCTAssertFalse(request?.isNativeFeed ?? true)
+        XCTAssertTrue(manager.isSearchingTopic)
+        guard let request else { return }
+
+        manager.handleSearchResult(["requestId": "stale-id", "ok": true, "status": 200, "users": []])
+        XCTAssertEqual(manager.pendingSearchRequest?.id, request.id)
+        XCTAssertTrue(manager.discoveredAccounts.isEmpty)
+
+        let matching: [String: Any] = ["handle": "gpuvoice", "name": "GPU Voice", "bio": "RDNA R9700 benchmarks and GPU engineering", "followers": 12500, "verified": true, "sampleTweets": []]
+        let filler: [String: Any] = ["handle": "cookingdaily", "name": "Cooking Daily", "bio": "Recipes and kitchen tips", "followers": 999999, "verified": false, "sampleTweets": []]
+        manager.handleSearchResult(["requestId": request.id, "ok": true, "status": 200, "users": [matching, filler], "tweets": []])
+        XCTAssertNil(manager.pendingSearchRequest)
+        XCTAssertFalse(manager.isSearchingTopic)
+        XCTAssertEqual(manager.discoveredAccounts.map(\.handle), ["gpuvoice"])
+        XCTAssertEqual(manager.discoveredAccounts.first?.bio, "RDNA R9700 benchmarks and GPU engineering")
+        XCTAssertEqual(manager.discoveredAccounts.first?.followers, 12500)
+        XCTAssertTrue(manager.discoveredAccounts.first?.verified ?? false)
+        XCTAssertFalse(manager.discoveredAccounts.first?.whyFollow.isEmpty ?? true)
+
+        manager.handleSearchResult(["requestId": request.id, "ok": true, "status": 200, "users": [filler], "tweets": []])
+        XCTAssertEqual(manager.discoveredAccounts.map(\.handle), ["gpuvoice"])
+    }
+
+    func testLoadNativeFeedRequestAndResultHandling() {
+        let manager = TopicListsManager()
+        let emptyList = TopicFollowList(name: "Empty", topic: "test", handles: [])
+        manager.loadNativeFeed(for: emptyList)
+        XCTAssertNotNil(manager.nativeFeedError)
+        XCTAssertNil(manager.pendingSearchRequest)
+
+        let list = TopicFollowList(name: "GPU", topic: "GPU", handles: ["gpuvoice", "chipnews"])
+        manager.loadNativeFeed(for: list)
+        let request = manager.pendingSearchRequest
+        XCTAssertNotNil(request)
+        XCTAssertEqual(request?.query, "(from:gpuvoice OR from:chipnews)")
+        XCTAssertEqual(request?.products, ["Latest"])
+        XCTAssertEqual(request?.count, 30)
+        XCTAssertTrue(request?.isNativeFeed ?? false)
+        XCTAssertEqual(request?.listId, list.id)
+        XCTAssertTrue(manager.isLoadingNativeFeed)
+        XCTAssertNil(manager.nativeFeedError)
+        guard let request else { return }
+
+        let tweet: [String: Any] = ["id": "nf1", "handle": "gpuvoice", "name": "GPU Voice", "bio": "GPU engineering", "text": "R9700 thermal test results", "likes": 42, "retweets": 7, "views": 9000, "createdAt": "2026-01-01", "url": "https://x.com/gpuvoice/status/nf1", "videoUrl": "https://video.twimg.com/v.mp4", "videoResolution": "1280x720"]
+        manager.handleSearchResult(["requestId": request.id, "ok": true, "status": 200, "tweets": [tweet], "users": []])
+        XCTAssertFalse(manager.isLoadingNativeFeed)
+        XCTAssertEqual(manager.nativeFeedTweets.count, 1)
+        XCTAssertEqual(manager.nativeFeedTweets.first?.id, "nf1")
+        XCTAssertEqual(manager.nativeFeedTweets.first?.handle, "gpuvoice")
+        XCTAssertEqual(manager.nativeFeedTweets.first?.videoUrl, "https://video.twimg.com/v.mp4")
+        XCTAssertEqual(manager.nativeFeedTweets.first?.videoLabel, "1280x720")
+        XCTAssertEqual(manager.nativeFeedTweets.first?.likes, 42)
+        XCTAssertNil(manager.nativeFeedError)
+
+        manager.loadNativeFeed(for: list)
+        guard let errorRequest = manager.pendingSearchRequest else { XCTFail("expected pending request"); return }
+        manager.handleSearchResult(["requestId": errorRequest.id, "ok": false, "status": 404, "error": "native boom"])
+        XCTAssertFalse(manager.isLoadingNativeFeed)
+        XCTAssertTrue(manager.nativeFeedError?.contains("native boom") ?? false)
+    }
+
+    func testFormatFollowerCount() {
+        XCTAssertEqual(TopicListsManager.formatFollowerCount(0), "0")
+        XCTAssertEqual(TopicListsManager.formatFollowerCount(999), "999")
+        XCTAssertEqual(TopicListsManager.formatFollowerCount(1000), "1K")
+        XCTAssertEqual(TopicListsManager.formatFollowerCount(1500), "1.5K")
+        XCTAssertEqual(TopicListsManager.formatFollowerCount(1_000_000), "1M")
+        XCTAssertEqual(TopicListsManager.formatFollowerCount(2_500_000), "2.5M")
     }
 
     func testFilterListParserMatchesSubdomainsAndExcludesProtectedDomains() {

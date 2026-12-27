@@ -370,11 +370,9 @@ final class TelemetryStore: ObservableObject {
             ptr.withMemoryRebound(to: CChar.self, capacity: Int(_SYS_NAMELEN)) { String(cString: $0) }
         }
         if !value.isEmpty { return value }
-        #if canImport(UIKit)
-        return UIDevice.current.model
-        #else
+        // UIDevice.current is main-actor isolated; this nonisolated helper
+        // already returns the hardware identifier via sysctl/utsname above.
         return "unknown"
-        #endif
     }
 
     static func isClickHouseEndpoint(_ urlString: String) -> Bool {

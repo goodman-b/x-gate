@@ -425,7 +425,7 @@ test("organicBatch dedupes by id and emits exact fields", () => {
   const d = wrap([makeEntry("tweet-42", { text: "hello world this is a longer organic post", handle: "bob", displayName: "Bob", bio: "dev", likes: 3 })]);
   const first = api.filterGraphQLPayload(d);
   assert.equal(first.organicBatch.length, 1);
-  assert.deepEqual(Object.keys(first.organicBatch[0]).sort(), ["bio", "createdAt", "displayName", "handle", "hasCommunityNote", "hasMedia", "id", "isBlue", "isQuote", "isRepost", "isReply", "likes", "surface", "text", "url", "views"].sort());
+  assert.deepEqual(Object.keys(first.organicBatch[0]).sort(), ["bio", "createdAt", "displayName", "followers", "handle", "hasCommunityNote", "hasMedia", "id", "isBlue", "isQuote", "isRepost", "isReply", "likes", "surface", "text", "url", "views"].sort());
   assert.equal(first.organicBatch[0].surface, "unknown");
   assert.equal(first.organicBatch[0].url, "https://x.com/bob/status/tweet-42");
   assert.equal(api.filterGraphQLPayload(d).organicBatch.length, 0, "deduped per session");
@@ -861,4 +861,128 @@ test("caret parent replacement: download button re-created in new parent", () =>
   sb.__XGATE_TEST_EXPORT__.applyVideoDownloadButtons();
   assert.equal(parent2.children.length, 1, "new parent gets its own button");
   assert.equal(parent1.children.length, 1);
+});
+
+// ---- modern user / visibility / fullscreen / SearchTimeline ----
+function modernUser(handle, { name = "Modern User", bio = "modern bio here", followers = 1234, verified = true } = {}) {
+  return { __typename: "User", is_blue_verified: verified, core: { screen_name: handle, name },
+    profile_bio: { description: bio }, relationship_counts: { followers, following: 1 },
+    avatar: { image_url: "https://pbs.twimg.com/profile_images/avatar.png" } };
+}
+function visibilityEntry(id, { handle = "alice", variants = [V.p720, V.p1080], user } = {}) {
+  const inner = { __typename: "Tweet", rest_id: id,
+    core: { user_results: { result: user || modernUser(handle) } },
+    legacy: { full_text: "visibility video post", favorite_count: 5, retweet_count: 2, created_at: "Wed Oct 10 20:19:24 +0000 2018",
+      extended_entities: { media: [{ type: "video", video_info: { variants: variants.map(v => ({ ...v })) } }] } } };
+  return { entryId: "tweet-" + id, content: { entryType: "TimelineTimelineItem", itemContent: { __typename: "TimelineTweet", tweet_results: { result: { __typename: "TweetWithVisibilityResults", limitedActionResults: {}, tweet: inner } } } } };
+}
+test("TweetWithVisibilityResults unwraps and populates videoMediaMap", () => {
+  api.resetSessionState();
+  const r = api.filterGraphQLPayload(wrap([visibilityEntry("vis1")]), { videoQuality: "highest" });
+  assert.equal(api.videoMediaMap.get("vis1").url, V.p1080.url);
+  assert.equal(api.videoMediaMap.get("vis1").label, "1080p");
+  const t = api.extractTweet(visibilityEntry("vis1"));
+  assert.equal(t.id, "vis1"); assert.equal(t.handle, "alice");
+});
+test("modern user shape without legacy: bio/followers/avatar/verified", () => {
+  const pu = api.parseUser(modernUser("modern1", { bio: "no legacy bio", followers: 42, verified: true }));
+  assert.deepEqual(pu, { handle: "modern1", name: "Modern User", bio: "no legacy bio", followers: 42, avatar: "https://pbs.twimg.com/profile_images/avatar.png", verified: true });
+  api.resetSessionState();
+  const t = api.extractTweet(visibilityEntry("vis2", { user: modernUser("modern1", { bio: "no legacy bio", followers: 42 }) }));
+  assert.equal(t.bio, "no legacy bio"); assert.equal(t.followers, 42); assert.equal(t.verified, true); assert.equal(t.displayName, "Modern User");
+});
+test("multi-video tweet keeps highest-bitrate video", () => {
+  api.resetSessionState();
+  const e = visibilityEntry("multi1", { variants: [V.p480] });
+  e.content.itemContent.tweet_results.result.tweet.legacy.extended_entities.media.push({ type: "video", video_info: { variants: [{ ...V.p1080 }] } });
+  api.filterGraphQLPayload(wrap([e]));
+  assert.equal(api.videoMediaMap.get("multi1").url, V.p1080.url);
+});
+test("fullscreen /status/<id>/video/1 syncActivePost emits videoUrl with zero articles", () => {
+  const msgs = [];
+  const docStub = {
+    querySelectorAll: (sel) => {
+      if (sel.includes('article[data-testid="tweet"]')) return [];
+      if (sel.includes("video")) return [{ currentSrc: "https://video.twimg.com/ext_tw_video/1/pu/vid/1280x720/v720.mp4", getAttribute: () => "", src: "" }];
+      return [];
+    },
+    addEventListener() {},
+  };
+  const sb = loadInSandbox({ document: docStub, location: { pathname: "/alice/status/999888/video/1", href: "https://x.com/alice/status/999888/video/1" }, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  msgs.length = 0; // initial DOM-ready sync may have emitted a DOM fallback before the map was seeded
+  sb.__XGATE_TEST_EXPORT__.videoMediaMap.set("999888", { url: "https://video.twimg.com/ext_tw_video/1/pu/vid/1920x1080/v1080.mp4", label: "1080p", isGif: false });
+  sb.__XGATE_TEST_EXPORT__.syncActivePost();
+  const ap = msgs.find((m) => m.type === "activePost");
+  assert.ok(ap, JSON.stringify(msgs));
+  assert.equal(ap.post.tweetId, "999888"); assert.equal(ap.post.handle, "alice");
+  assert.equal(ap.post.videoUrl, "https://video.twimg.com/ext_tw_video/1/pu/vid/1920x1080/v1080.mp4");
+  assert.equal(ap.post.videoResolution, "1080p");
+});
+test("fullscreen video fallback from <video> currentSrc when map empty", () => {
+  const msgs = [];
+  const docStub = { querySelectorAll: (sel) => sel.includes("video") ? [{ currentSrc: "https://video.twimg.com/ext_tw_video/2/pu/vid/1280x720/v720.mp4", getAttribute: () => "" }] : [], addEventListener() {} };
+  const sb = loadInSandbox({ document: docStub, location: { pathname: "/bob/status/555/video/1", href: "https://x.com/bob/status/555/video/1" }, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  sb.__XGATE_TEST_EXPORT__.syncActivePost();
+  const ap = msgs.find((m) => m.type === "activePost");
+  assert.equal(ap.post.videoUrl, "https://video.twimg.com/ext_tw_video/2/pu/vid/1280x720/v720.mp4");
+  assert.equal(ap.post.videoResolution, "720p");
+});
+function searchPayload() {
+  const peopleUser = modernUser("discovered", { name: "Discovered", bio: "discovered bio", followers: 999 });
+  const tweet = { __typename: "Tweet", rest_id: "st1",
+    core: { user_results: { result: modernUser("author1", { name: "Author One", bio: "author bio", followers: 77 }) } },
+    legacy: { full_text: "search result tweet with video", favorite_count: 10, retweet_count: 3, created_at: "Wed Oct 10 20:19:24 +0000 2018",
+      extended_entities: { media: [{ type: "video", video_info: { variants: [{ ...V.p720 }, { ...V.p1080 }] } }] } } };
+  const entries = [
+    { entryId: "promoted-tweet-1", content: { entryType: "TimelineTimelineItem", itemContent: { __typename: "TimelineTweet", tweet_results: { result: { rest_id: "ad1", legacy: { full_text: "ad" } } } } } },
+    { entryId: "user-1", content: { entryType: "TimelineTimelineItem", itemContent: { __typename: "TimelineUser", user_results: { result: peopleUser } } } },
+    { entryId: "tweet-st1", content: { entryType: "TimelineTimelineItem", itemContent: { __typename: "TimelineTweet", tweet_results: { result: tweet } } } },
+  ];
+  return { data: { search_by_raw_query: { search_timeline: { timeline: { instructions: [{ entries }] } } } } };
+}
+test("SearchTimeline Top+People parser: users, bios, followers, organic tweets, promoted stripped", () => {
+  api.resetSessionState();
+  const { users, tweets } = api.parseSearchTimeline(searchPayload());
+  assert.equal(tweets.length, 1); assert.equal(tweets[0].id, "st1"); assert.equal(tweets[0].likes, 10); assert.equal(tweets[0].retweets, 3);
+  assert.equal(tweets[0].videoUrl, V.p1080.url); assert.equal(tweets[0].videoResolution, "1080p");
+  assert.equal(tweets[0].url, "https://x.com/author1/status/st1");
+  const handles = users.map((u) => u.handle);
+  assert.ok(handles.includes("discovered") && handles.includes("author1"));
+  assert.equal(users.find((u) => u.handle === "discovered").bio, "discovered bio");
+  assert.equal(users.find((u) => u.handle === "discovered").followers, 999);
+  assert.equal(users.find((u) => u.handle === "author1").bio, "author bio");
+  assert.equal(users.find((u) => u.handle === "author1").sampleTweets.length, 1);
+  assert.ok(api.videoMediaMap.get("st1"));
+});
+test("__xgateSearchTopic fetches with auth headers and posts topicSearchResult", async () => {
+  const msgs = []; let seenUrl = "", seenHeaders = null;
+  const mock = async (url, init) => { seenUrl = String(url); if (init && init.headers) seenHeaders = init.headers; return new Response(JSON.stringify(searchPayload()), { status: 200, headers: { "content-type": "application/json" } }); };
+  const sb = loadInSandbox({ fetch: mock, document: { cookie: "ct0=abc123; other=1", addEventListener() {} }, webkit: { messageHandlers: { xgate: { postMessage: (m) => msgs.push(m) } } } });
+  await sb.fetch("https://x.com/i/api/graphql/sniffed123/SearchTimeline?variables=%7B%7D");
+  const out = await sb.__xgateSearchTopic("req-1", "rust", ["Top", "People"], 20);
+  assert.ok(seenUrl.includes("/graphql/sniffed123/SearchTimeline"), seenUrl);
+  assert.ok(seenHeaders.authorization.startsWith("Bearer "));
+  assert.equal(seenHeaders["x-csrf-token"], "abc123");
+  assert.equal(seenHeaders["x-twitter-active-user"], "yes");
+  assert.equal(seenHeaders["x-twitter-auth-type"], "OAuth2Session");
+  const msg = msgs.find((m) => m.type === "topicSearchResult");
+  assert.ok(msg && msg.ok === true && msg.requestId === "req-1" && msg.tweets.length === 1 && msg.users.length >= 2, JSON.stringify(msgs));
+  assert.equal(out.tweets.length, 1);
+});
+test("__xgateSearchTopic partial success: Top 200 + People 401 -> ok true, status 200, Top preserved", async () => {
+  const msgs = [];
+  const mock = async (url) => {
+    const product = /"product"\s*:\s*"([^"]+)"/.exec(decodeURIComponent(String(url)))?.[1];
+    if (product === "People") return new Response(JSON.stringify({ errors: [{ code: 401 }] }), { status: 401, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify(searchPayload()), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const sb = loadInSandbox({ fetch: mock, document: { cookie: "ct0=abc123", addEventListener() {} }, webkit: { messageHandlers: { xgate: { postMessage: (m) => msgs.push(m) } } } });
+  const out = await sb.__xgateSearchTopic("req-partial", "rust", ["Top", "People"], 20);
+  const msg = msgs.find((m) => m.type === "topicSearchResult");
+  assert.ok(msg, JSON.stringify(msgs));
+  assert.equal(msg.ok, true);
+  assert.equal(msg.status, 200);
+  assert.equal(msg.tweets.length, 1);
+  assert.ok(msg.users.length >= 2, JSON.stringify(msg));
+  assert.equal(out.tweets.length, 1);
 });

@@ -133,9 +133,49 @@ enum AIEngineMode: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .auto: return "Auto"
         case .fleetJudge: return "Fleet Judge"
-        case .appleIntelligence: return "Apple AI"
+        case .appleIntelligence: return "Apple Intelligence"
         case .byoOpenAI: return "BYO Model"
         case .off: return "Heuristic Only"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .auto: return "Apple Intelligence (On-Device) · Custom Judge/BYO if configured"
+        case .fleetJudge: return "Uses your configured custom judge endpoint."
+        case .appleIntelligence: return "On-device, zero API keys, 100% private."
+        case .byoOpenAI: return "Uses your OpenAI-compatible model and API key."
+        case .off: return "Heuristic only."
+        }
+    }
+}
+
+enum JudgeProviderPreset: String, CaseIterable, Identifiable, Codable {
+    case jevCloud = "jev_cloud"
+    case custom = "custom"
+
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .jevCloud: return "JEV Cloud"
+        case .custom: return "Local / Self-Hosted"
+        }
+    }
+    var defaultURL: String {
+        switch self {
+        case .jevCloud: return "https://api.typesafe.ai/v1/systemone"
+        case .custom: return ""
+        }
+    }
+    var defaultModel: String {
+        switch self {
+        case .jevCloud: return "jev-latest"
+        case .custom: return "judge"
+        }
+    }
+    var needsAPIKey: Bool {
+        switch self {
+        case .jevCloud: return true
+        case .custom: return false
         }
     }
 }
@@ -252,13 +292,14 @@ struct OrganicTweet: Identifiable, Codable, Hashable, Sendable {
     let createdAt: String
     let url: String
     var surface: String = "unknown"
+    var followers: Int? = nil
 }
 
 extension OrganicTweet {
     enum CodingKeys: String, CodingKey {
         case id, handle, displayName, bio, text
         case isBlue, isReply, isRepost, isQuote, hasMedia, hasCommunityNote
-        case likes, views, createdAt, url, surface
+        case likes, views, createdAt, url, surface, followers
     }
 
     init(from decoder: Decoder) throws {
@@ -279,6 +320,7 @@ extension OrganicTweet {
         createdAt = try container.decode(String.self, forKey: .createdAt)
         url = try container.decode(String.self, forKey: .url)
         surface = try container.decodeIfPresent(String.self, forKey: .surface) ?? "unknown"
+        followers = try container.decodeIfPresent(Int.self, forKey: .followers)
     }
 }
 
@@ -374,6 +416,9 @@ final class FilterSettings: ObservableObject {
     @Published var vipHandlesText: String = "" { didSet { defaults.set(vipHandlesText, forKey: "vipHandlesText") } }
     @Published var aiEngine: AIEngineMode = .auto { didSet { defaults.set(aiEngine.rawValue, forKey: "aiEngine") } }
     @Published var fleetJudgeURL: String = "" { didSet { defaults.set(fleetJudgeURL, forKey: "fleetJudgeURL") } }
+    @Published var judgeProvider: JudgeProviderPreset = .jevCloud { didSet { defaults.set(judgeProvider.rawValue, forKey: "judgeProvider") } }
+    @Published var judgeModel: String = "" { didSet { defaults.set(judgeModel, forKey: "judgeModel") } }
+    @Published var judgeAPIKey: String = "" { didSet { guard !isLoading else { return }; if judgeAPIKey.isEmpty { KeychainStore.delete(key: "judgeAPIKey") } else { KeychainStore.save(key: "judgeAPIKey", value: judgeAPIKey) } } }
     @Published var byoProvider: BYOProviderPreset = .openai { didSet { defaults.set(byoProvider.rawValue, forKey: "byoProvider") } }
     @Published var byoBaseURL: String = "" { didSet { defaults.set(byoBaseURL, forKey: "byoBaseURL") } }
     @Published var byoModel: String = "" { didSet { defaults.set(byoModel, forKey: "byoModel") } }
@@ -447,6 +492,15 @@ final class FilterSettings: ObservableObject {
             aiEngine = AIEngineMode(rawValue: raw) ?? .auto
         }
         fleetJudgeURL = defaults.string(forKey: "fleetJudgeURL") ?? ""
+        if let raw = defaults.string(forKey: "judgeProvider"), let preset = JudgeProviderPreset(rawValue: raw) {
+            judgeProvider = preset
+        } else if fleetJudgeURL.contains("typesafe.ai") {
+            judgeProvider = .jevCloud
+        } else if !fleetJudgeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            judgeProvider = .custom
+        }
+        judgeModel = defaults.string(forKey: "judgeModel") ?? ""
+        judgeAPIKey = KeychainStore.load(key: "judgeAPIKey")
         if let raw = defaults.string(forKey: "byoProvider") {
             byoProvider = BYOProviderPreset(rawValue: raw) ?? .openai
         }
@@ -484,6 +538,44 @@ final class FilterSettings: ObservableObject {
     func applyPreset(_ preset: FilterPreset) {
         preset.apply(to: self)
         activePreset = preset
+    }
+
+    var effectiveJudgeURL: String {
+        var raw = fleetJudgeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty {
+            if judgeProvider == .jevCloud, !judgeAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return JudgeProviderPreset.jevCloud.defaultURL
+            }
+            return ""
+        }
+        while raw.hasSuffix("/") { raw.removeLast() }
+        guard let components = URLComponents(string: raw),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else { return raw }
+        if raw.hasSuffix("/v1/systemone") { return raw }
+        if raw.hasSuffix("/v1") { return raw + "/systemone" }
+        return raw + "/v1/systemone"
+    }
+
+    var effectiveJudgeModel: String {
+        let trimmed = judgeModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if judgeProvider == .jevCloud || effectiveJudgeURL.contains("typesafe.ai") { return "jev-latest" }
+        return "judge"
+    }
+
+    var isJudgeConfigured: Bool {
+        guard !effectiveJudgeURL.isEmpty,
+              let url = URL(string: effectiveJudgeURL),
+              url.scheme == "http" || url.scheme == "https",
+              let host = url.host, !host.isEmpty else { return false }
+        return judgeProvider != .jevCloud || !judgeAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func applyJudgePreset(_ preset: JudgeProviderPreset) {
+        judgeProvider = preset
+        fleetJudgeURL = preset.defaultURL
+        judgeModel = preset.defaultModel
     }
 
     func applyBYOPreset(_ preset: BYOProviderPreset) {
@@ -702,6 +794,8 @@ final class FilterSettings: ObservableObject {
             "vipHandlesText": vipHandlesText,
             "aiEngine": aiEngine.rawValue,
             "fleetJudgeURL": fleetJudgeURL,
+            "judgeProvider": judgeProvider.rawValue,
+            "judgeModel": judgeModel,
             "byoProvider": byoProvider.rawValue,
             "byoBaseURL": byoBaseURL,
             "byoModel": byoModel,
@@ -779,6 +873,11 @@ final class FilterSettings: ObservableObject {
         importString("mutedHandlesText") { mutedHandlesText = $0 }
         importString("vipHandlesText") { vipHandlesText = $0 }
         importString("fleetJudgeURL") { fleetJudgeURL = $0 }
+        importString("judgeModel") { judgeModel = $0 }
+        if let value = object["judgeProvider"] as? String, let preset = JudgeProviderPreset(rawValue: value) {
+            judgeProvider = preset
+            imported = true
+        }
         importString("byoBaseURL") { byoBaseURL = $0 }
         importString("byoModel") { byoModel = $0 }
         importBool("telemetryEnabled") { telemetryEnabled = $0 }

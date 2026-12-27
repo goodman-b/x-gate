@@ -47,13 +47,19 @@ struct ContentView: View {
     private static let capsuleSize = CGSize(width: 172, height: 38)
     private static let capsuleTrailing: CGFloat = 14
     private static let capsuleBottom: CGFloat = 136
-    private var capsuleWidth: CGFloat { activePost == nil ? Self.capsuleSize.width : 214 }
+    private var capsuleWidth: CGFloat {
+        var w = Self.capsuleSize.width
+        if canGoBack { w += 62 }
+        if activePost != nil { w += 42 }
+        if let post = activePost, let videoUrl = post.videoUrl, !videoUrl.isEmpty { w += 42 }
+        return w
+    }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 Color.black.ignoresSafeArea()
-                XWebView(settings: settings, telemetry: telemetry, listsManager: listsManager, slopBrain: slopBrain, videoDownloader: videoDownloader, navigateTarget: $navigateTarget,
+                XWebView(settings: settings, telemetry: telemetry, listsManager: listsManager, topicLists: topicLists, slopBrain: slopBrain, videoDownloader: videoDownloader, navigateTarget: $navigateTarget,
                          reloadTrigger: $reloadTrigger, hidePostID: $hidePostID, backTrigger: $backTrigger, homeTrigger: $homeTrigger,
                          onActivePost: { activePost = $0 }, onQuickBlockPost: { activeSheet = .postAction($0) }, onCanGoBackChange: { canGoBack = $0 }) { url in activeSheet = .safari(url) }
                     .ignoresSafeArea(edges: .bottom)
@@ -84,6 +90,7 @@ struct ContentView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("openControlPlane")
                     .accessibilityLabel("xtrmntr Live controls, \(settings.totalBlocked) blocked")
                     Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 14)
                     if activePost != nil {
@@ -99,6 +106,23 @@ struct ContentView: View {
                         .buttonStyle(.plain)
                         .transition(.opacity.combined(with: .scale))
                         .accessibilityLabel("Inspect or hide this post")
+                        Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 14)
+                            .transition(.opacity)
+                    }
+                    if let post = activePost, let videoUrl = post.videoUrl, !videoUrl.isEmpty {
+                        Button {
+                            Task { await videoDownloader.downloadAndSave(urlString: videoUrl, tweetId: post.id, handle: post.handle, label: post.videoLabel ?? "HD", saveToPhotos: true) }
+                        } label: {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.caption.bold())
+                                .foregroundStyle(.blue)
+                                .frame(width: 22, height: 22)
+                                .background(Circle().fill(Color.blue.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.opacity.combined(with: .scale))
+                        .accessibilityLabel("Download video")
+                        .accessibilityIdentifier("downloadVideo.capsule")
                         Rectangle().fill(Color.white.opacity(0.24)).frame(width: 0.5, height: 14)
                             .transition(.opacity)
                     }
@@ -124,10 +148,10 @@ struct ContentView: View {
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
-                .animation(.snappy(duration: 0.2), value: activePost)
+                .animation(.snappy(duration: 0.2), value: activePost?.videoUrl)
                 .offset(capsuleOffset)
                 .gesture(
-                    DragGesture()
+                    DragGesture(minimumDistance: 12)
                         .onChanged { value in
                             let proposed = CGSize(
                                 width: capsuleDragStart.width + value.translation.width,
