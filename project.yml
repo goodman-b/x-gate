@@ -9,7 +9,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     PRODUCT_BUNDLE_IDENTIFIER: app.xtrmntr.client
     MARKETING_VERSION: "2.7.0"
-    CURRENT_PROJECT_VERSION: "30"
+    CURRENT_PROJECT_VERSION: "31"
 targets:
   XGate:
     type: application
@@ -25,7 +25,7 @@ targets:
       properties:
         CFBundleDisplayName: xtrmntr
         CFBundleShortVersionString: "2.7.0"
-        CFBundleVersion: "30"
+        CFBundleVersion: "31"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

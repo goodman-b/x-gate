@@ -128,7 +128,7 @@ final class TelemetryAndSettingsTests: XCTestCase {
         let store = TelemetryStore()
         store.clearLocalLog()
         let settings = loggingSettings()
-        store.log(makeTelemetryEvent(tweetID: "nan1", latencyMs: .nan, score: .nan), settings: settings)
+        store.log(makeTelemetryEvent(tweetID: "nonfinite1", latencyMs: .nan, score: .nan), settings: settings)
         store.log(makeTelemetryEvent(tweetID: "ok", latencyMs: 120), settings: settings)
         XCTAssertTrue(store.summary.avgLatencyMs.isFinite)
         XCTAssertEqual(store.summary.avgLatencyMs, 120, accuracy: 0.0001)

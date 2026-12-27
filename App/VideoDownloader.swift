@@ -177,14 +177,26 @@ final class VideoDownloader: ObservableObject {
     }
 
     nonisolated static func sanitized(_ value: String) -> String {
-        var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "@" })
-        while trimmed.first == "." { trimmed = trimmed.dropFirst() }
-        let cleaned = String(trimmed.map { character -> Character in
-            if character.isLetter || character.isNumber || character == "_" || character == "-" || character == "." {
-                return character
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "@" })
+        var cleaned = ""
+        var lastWasDash = false
+        for character in trimmed {
+            if character.isLetter || character.isNumber || character == "_" {
+                cleaned.append(character)
+                lastWasDash = false
+            } else if character == "-" {
+                if !lastWasDash && !cleaned.isEmpty {
+                    cleaned.append("-")
+                }
+                lastWasDash = true
+            } else {
+                if !lastWasDash && !cleaned.isEmpty {
+                    cleaned.append("-")
+                }
+                lastWasDash = true
             }
-            return "-"
-        }).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        }
+        while cleaned.last == "-" { cleaned.removeLast() }
         return cleaned.isEmpty ? "video" : cleaned
     }
 }

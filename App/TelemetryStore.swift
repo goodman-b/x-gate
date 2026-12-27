@@ -115,6 +115,8 @@ final class TelemetryStore: ObservableObject {
         }
 
         var storedEvent = event
+        storedEvent.score = storedEvent.score.isFinite ? storedEvent.score : 0
+        storedEvent.latency_ms = storedEvent.latency_ms.isFinite ? storedEvent.latency_ms : 0
         if !settings.telemetryIncludeSnippets {
             storedEvent.snippet = ""
         } else {

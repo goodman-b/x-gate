@@ -572,7 +572,7 @@ struct ControlPlaneView: View {
             VStack(spacing: 14) {
                 CardSection(title: "Core Protection", icon: "shield.fill") {
                     IconToggle(icon: "power", title: "Enabled", subtitle: "Master switch", tint: .green, isOn: $settings.enabled)
-                    IconToggle(icon: "megaphone.slash", title: "Strip Ads", subtitle: "Promoted posts", tint: .red, isOn: $settings.stripAds)
+                    IconToggle(icon: "nosign", title: "Strip Ads", subtitle: "Promoted posts", tint: .red, isOn: $settings.stripAds)
                     IconToggle(icon: "sparkles", title: "Strip Clutter", subtitle: "Prompts & rails", tint: .blue, isOn: $settings.stripClutter)
                     IconToggle(icon: "dot.radiowaves.left.and.right", title: "Strip Telemetry", subtitle: "Trackers & pings", tint: .teal, isOn: $settings.stripTelemetry)
                     IconToggle(icon: "link", title: "Clean Links", subtitle: "Remove tracking params", tint: .purple, isOn: $settings.cleanLinks)
