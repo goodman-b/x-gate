@@ -725,7 +725,7 @@
     for (var i = 0; i < keys.length; i++) { var r = findUserResult(node[keys[i]], depth + 1); if (r) return r; }
     return null;
   }
-  var PUBLIC_WEB_BEARER = "AAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
+  var PUBLIC_WEB_BEARER = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
   function parseSearchTimeline(data) {
     var users = [], tweets = [], seenUsers = {}, seenTweets = {}, seenEntries = new Set();
     function addUser(rawUser, source) {
@@ -1568,15 +1568,16 @@
   async function xListResolveUser(handle) {
     var clean = String(handle || "").replace(/^@+/, "");
     var json = await xListGraphQL("gFItwaarqCVk6mXBeVywRA", "UserByScreenName", { screenName: clean, withIdentity: true, __relay_internal__pv__xclientsfeaturesappviewercansendmoneyrelayprovider: false, __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true }, false, false);
-    var user = null;
+    var wrapper = null, user = null;
     try {
       var d = json && json.data;
-      if (isObj(d) && isObj(d.user) && isObj(d.user.result)) user = d.user.result;
-      else if (isObj(d) && isObj(d.user_by_screen_name) && isObj(d.user_by_screen_name.result)) user = d.user_by_screen_name.result;
-      else user = findUserResult(d, 0);
+      if (isObj(d) && isObj(d.user_result_by_screen_name)) { wrapper = d.user_result_by_screen_name; user = wrapper.result || wrapper; }
+      else if (isObj(d) && isObj(d.user_by_screen_name)) { wrapper = d.user_by_screen_name; user = wrapper.result || wrapper; }
+      else if (isObj(d) && isObj(d.user)) { wrapper = d.user; user = wrapper.result || wrapper; }
     } catch (_) {}
-    if (!user) throw new Error("User not found: " + clean);
-    return { userId: decodeRestId(user), handle: parseUser(user).handle || clean };
+    var uid = decodeRestId(user) || decodeRestId(wrapper);
+    if (!user || !uid) throw new Error("User not found: " + clean);
+    return { userId: uid, handle: parseUser(user).handle || clean };
   }
   async function xListCreate(payload) {
     payload = payload || {};

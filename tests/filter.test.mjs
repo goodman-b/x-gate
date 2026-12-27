@@ -1487,7 +1487,7 @@ test("fetchTimeline parses ListTimeline via parseSearchTimeline", async () => {
 test("createList resolves handles, adds members, pins", async () => {
   const { mock, calls } = xlistMock((op, vars) => {
     if (op === "ListCreate") return jsonRes({ data: { list_create_v2: { rest_id: "555" } } });
-    if (op === "UserByScreenName") return jsonRes({ data: { user: { result: { rest_id: vars.screenName === "alice" ? "10" : "20", core: { screen_name: vars.screenName, name: vars.screenName } } } } });
+    if (op === "UserByScreenName") return jsonRes({ data: { user_result_by_screen_name: { result: { id: vars.screenName === "alice" ? "VXNlcjoxMA==" : "VXNlcjoyMA==", core: { screen_name: vars.screenName, name: vars.screenName } } } } });
     return jsonRes({});
   });
   const { sb } = xlistSandbox(mock);

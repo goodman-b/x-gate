@@ -806,6 +806,38 @@ struct ControlPlaneView: View {
 
     private var followListsView: some View {
         VStack(spacing: 14) {
+            CardSection(title: "My X Lists", icon: "list.bullet.rectangle.portrait", info: "Your real X Lists synced with your X account. Pin a list to add it directly to X's top timelines, manage members, or audit for slop in Prune.") {
+                HStack(spacing: 8) {
+                    Button("Sync from X") { topicLists.syncFromX() }.buttonStyle(.bordered).accessibilityIdentifier("syncXListsButton")
+                    if topicLists.isSyncingXLists { ProgressView().scaleEffect(0.8) }
+                    if let s = topicLists.xListsStatus, !s.isEmpty { Text(s).font(.caption.bold()).foregroundStyle(.green).padding(.horizontal, 8).padding(.vertical, 4).background(Color.green.opacity(0.15), in: Capsule()) }
+                    if let e = topicLists.xListsError, !e.isEmpty { Text(e).font(.caption.bold()).foregroundStyle(xgateAmber) }
+                }
+                TextField("New X List name", text: $newListName).textFieldStyle(.roundedBorder)
+                        .focused($isInputFocused)
+                HStack(spacing: 8) {
+                    TextField("@handle (optional)", text: $newListHandle)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
+                    Button("+ Create on X") {
+                        let name = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty else { return }
+                        topicLists.createListOnX(name: name, topic: topicLists.discoverTopic, handles: newListHandle.isEmpty ? [] : [newListHandle], isPrivate: newListPrivate, pin: true)
+                        newListName = ""; newListHandle = ""
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(newListName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Toggle("Private X List", isOn: $newListPrivate).font(.caption.bold())
+                if topicLists.lists.isEmpty {
+                    Text("No X Lists yet — tap Sync from X or create one above.").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(topicLists.lists) { list in
+                    followListCard(list)
+                }
+            }
+            if !duplicateAddNote.isEmpty {
+                Text(duplicateAddNote).font(.caption.bold()).foregroundStyle(xgateAmber)
+            }
             CardSection(title: "Discover Accounts by Topic", icon: "magnifyingglass", info: "Search live X for real accounts posting about a topic, then save the best ones straight to a real X List pinned to your X timelines.") {
                 TextField("Topic (e.g. local LLMs, SwiftUI, robotics)", text: $topicLists.discoverTopic)
                     .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
@@ -855,38 +887,6 @@ struct ControlPlaneView: View {
                     ForEach(topicLists.suggestions) { suggestion in
                         suggestionCard(suggestion)
                     }
-                }
-            }
-            if !duplicateAddNote.isEmpty {
-                Text(duplicateAddNote).font(.caption.bold()).foregroundStyle(xgateAmber)
-            }
-            CardSection(title: "My X Lists", icon: "list.bullet.rectangle.portrait", info: "Your real X Lists synced with your X account. Pin a list to add it directly to X's top timelines, manage members, or audit for slop in Prune.") {
-                HStack(spacing: 8) {
-                    Button("Sync from X") { topicLists.syncFromX() }.buttonStyle(.bordered).accessibilityIdentifier("syncXListsButton")
-                    if topicLists.isSyncingXLists { ProgressView().scaleEffect(0.8) }
-                    if let s = topicLists.xListsStatus, !s.isEmpty { Text(s).font(.caption.bold()).foregroundStyle(.green).padding(.horizontal, 8).padding(.vertical, 4).background(Color.green.opacity(0.15), in: Capsule()) }
-                    if let e = topicLists.xListsError, !e.isEmpty { Text(e).font(.caption.bold()).foregroundStyle(xgateAmber) }
-                }
-                TextField("New X List name", text: $newListName).textFieldStyle(.roundedBorder)
-                        .focused($isInputFocused)
-                HStack(spacing: 8) {
-                    TextField("@handle (optional)", text: $newListHandle)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).focused($isInputFocused)
-                    Button("+ Create on X") {
-                        let name = newListName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !name.isEmpty else { return }
-                        topicLists.createListOnX(name: name, topic: topicLists.discoverTopic, handles: newListHandle.isEmpty ? [] : [newListHandle], isPrivate: newListPrivate, pin: true)
-                        newListName = ""; newListHandle = ""
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(newListName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                Toggle("Private X List", isOn: $newListPrivate).font(.caption.bold())
-                if topicLists.lists.isEmpty {
-                    Text("No follow lists yet").font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(topicLists.lists) { list in
-                    followListCard(list)
                 }
             }
         }
