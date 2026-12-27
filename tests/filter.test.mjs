@@ -533,7 +533,7 @@ test("detectSurface: pathname fallbacks", () => {
   assert.equal(api.detectSurface("", "/alice/status/123"), "tweet_detail");
   assert.equal(api.detectSurface("", "/i/lists/42"), "list");
   assert.equal(api.detectSurface("", "/home"), "home_for_you");
-  assert.equal(api.detectSurface("", "/alice"), "unknown");
+  assert.equal(api.detectSurface("", "/alice"), "profile");
 });
 test("isGraphQLOrTimeline matches all four prefixes", () => {
   assert.equal(api.isGraphQLOrTimeline("https://x.com/i/api/graphql/x/HomeTimeline"), true);
@@ -1685,4 +1685,48 @@ test("2026 X Relay Tweet schema: details.full_text, counts, views, legacy.retwee
   assert.equal(api.videoMediaMap.get("2131430554851811793")?.url, hdUrl);
   assert.equal(api.videoMediaMap.get("2131430554851811793")?.label, "1080p");
   assert.equal(api.videoMediaMap.get("2131430554851811792")?.url, hdUrl);
+});
+
+// ---- regression: filter-rule telemetry, 2026 Relay, profile surface, dedup ----
+test("filter rules emit exact reasons/categories, not slop", () => {
+  api.resetSessionState();
+  const d = wrap([
+    makeEntry("tweet-rp", { restId: "rp1", text: "RT @x: hi", handle: "a", retweet: true }),
+    makeEntry("tweet-qt", { restId: "qt1", text: "q", handle: "b", quote: true }),
+    makeEntry("tweet-rp2", { restId: "rp2", text: "reply", handle: "c", reply: true }),
+    makeEntry("tweet-mu", { restId: "mu1", text: "buy crypto now", handle: "d" }),
+    makeEntry("tweet-keep", { restId: "keep1", text: "keep me", handle: "e" }),
+  ]);
+  const r = api.filterGraphQLPayload(d, { hideReposts: true, hideQuotes: true, hideReplies: true, mutedKeywords: ["buy crypto now"] });
+  const byId = Object.fromEntries(r.events.map((e) => [e.tweetId, e]));
+  assert.deepEqual([byId.rp1?.reason, byId.rp1?.category], ["repost", "filter"]);
+  assert.deepEqual([byId.qt1?.reason, byId.qt1?.category], ["quote", "filter"]);
+  assert.deepEqual([byId.rp2?.reason, byId.rp2?.category], ["reply", "filter"]);
+  assert.deepEqual([byId.mu1?.reason, byId.mu1?.category], ["muted", "muted"]);
+  assert.ok(idsOf(r.filtered).includes("tweet-keep"));
+});
+test("2026 Relay verification + details.in_reply_to_status_id_str", () => {
+  const entry = { entryId: "tweet-relay", content: { entryType: "TimelineTimelineItem", itemContent: { __typename: "TimelineTweet", tweet_results: { result: {
+    __typename: "Tweet", rest_id: "relay1", verification: { is_blue_verified: true },
+    core: { user_results: { result: { __typename: "User", verification: { is_blue_verified: true }, core: { screen_name: "relay" } } } },
+    details: { full_text: "relay reply", in_reply_to_status_id_str: "42" }, legacy: {} } } } } };
+  const t = api.extractTweet(entry);
+  assert.equal(t.isBlueVerified, true); assert.equal(t.isReply, true);
+  assert.equal(api.parseUser({ verification: { verified: true }, core: { screen_name: "v" } }).verified, true);
+});
+test("detectSurface profile: /mitsuhiko and UserTweetsAndReplies", () => {
+  assert.equal(api.detectSurface("", "/mitsuhiko"), "profile");
+  assert.equal(api.detectSurface("https://x.com/i/api/graphql/abc/UserTweetsAndReplies"), "profile");
+  assert.equal(api.detectSurface("", "/home"), "home_for_you");
+});
+test("blocked dedup: same tweet stripped twice, 1 event; reset clears", () => {
+  api.resetSessionState();
+  const d = () => wrap([makeEntry("tweet-dup", { restId: "dup1", text: "RT @x: hi", handle: "a", retweet: true })]);
+  const r1 = api.filterGraphQLPayload(d(), { hideReposts: true });
+  const r2 = api.filterGraphQLPayload(d(), { hideReposts: true });
+  assert.ok(!idsOf(r1.filtered).includes("tweet-dup") && !idsOf(r2.filtered).includes("tweet-dup"));
+  assert.equal(r1.events.filter((e) => e.tweetId === "dup1").length, 1);
+  assert.equal(r2.events.filter((e) => e.tweetId === "dup1").length, 0);
+  api.resetSessionState();
+  assert.equal(api.filterGraphQLPayload(d(), { hideReposts: true }).events.filter((e) => e.tweetId === "dup1").length, 1);
 });

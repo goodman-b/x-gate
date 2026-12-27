@@ -141,6 +141,52 @@ final class TelemetryAndSettingsTests: BaseIsolatedTestCase {
         XCTAssertEqual(store.summary.searchSlopRate, 0.5, accuracy: 0.0001)
     }
 
+    func testFilteredMutedAndAppleAITimeoutDecisionsStayDistinct() {
+        let store = TelemetryStore()
+        store.clearLocalLog()
+        let settings = loggingSettings()
+        store.log(makeTelemetryEvent(tweetID: "f1", surface: "search", decision: "filtered_repost", engine: "js_filter"), settings: settings)
+        store.log(makeTelemetryEvent(tweetID: "f2", surface: "search", decision: "filtered_quote", engine: "js_filter"), settings: settings)
+        store.log(makeTelemetryEvent(tweetID: "f3", surface: "search", decision: "muted", engine: "js_filter"), settings: settings)
+        store.log(makeTelemetryEvent(tweetID: "f4", surface: "search", decision: "apple_ai_timeout", engine: "apple_ai"), settings: settings)
+        store.log(makeTelemetryEvent(tweetID: "f5", surface: "search", decision: "slop", engine: "heuristic"), settings: settings)
+        store.log(makeTelemetryEvent(tweetID: "f6", surface: "search", decision: "organic_pass"), settings: settings)
+        XCTAssertEqual(store.summary.totalEvents, 6)
+        XCTAssertEqual(store.summary.byDecision["filtered_repost"], 1)
+        XCTAssertEqual(store.summary.byDecision["filtered_quote"], 1)
+        XCTAssertEqual(store.summary.byDecision["muted"], 1)
+        XCTAssertEqual(store.summary.byDecision["apple_ai_timeout"], 1)
+        XCTAssertEqual(store.summary.byEngine["js_filter"], 3)
+        XCTAssertEqual(store.summary.byEngine["heuristic"], 1)
+        // Only slop vs organic_pass are classified: filters/muted/timeouts
+        // must not inflate or dilute the search slop rate.
+        XCTAssertEqual(store.summary.searchSlopRate, 0.5, accuracy: 0.0001)
+    }
+
+    func testTimelineAuditorNeverCountsFilteredOrMutedDecisionsAsSlop() {
+        let settings = FilterSettings()
+        settings.heuristicSlopThreshold = 60
+        func event(handle: String, decision: String, reason: String, tweetID: String) -> TelemetryEvent {
+            var e = makeTelemetryEvent(tweetID: tweetID, decision: decision, engine: "js_filter")
+            e.handle = handle
+            e.reason = reason
+            return e
+        }
+        let events = [
+            event(handle: "prefvoice", decision: "filtered_repost", reason: "repost", tweetID: "p1"),
+            event(handle: "prefvoice", decision: "filtered_quote", reason: "quote", tweetID: "p2"),
+            event(handle: "prefvoice", decision: "filtered_reply", reason: "reply", tweetID: "p3"),
+            event(handle: "prefvoice", decision: "muted", reason: "muted", tweetID: "p4"),
+            event(handle: "prefvoice", decision: "slop", reason: "slop", tweetID: "p5"),
+        ]
+        let audited = TimelineAuditor.audit(events: events, feedBuffer: [], lists: [], settings: settings)
+        let account = audited.first(where: { $0.handle == "prefvoice" })
+        XCTAssertEqual(account?.postsSeen, 5)
+        XCTAssertEqual(account?.slopCount, 1)
+        XCTAssertEqual(account?.slopRate ?? -1, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(account?.verdict, .watch)
+    }
+
     func testAvgLatencyExcludesZeroMilliseconds() {
         let store = TelemetryStore()
         store.clearLocalLog()

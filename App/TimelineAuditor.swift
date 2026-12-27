@@ -55,13 +55,20 @@ final class TimelineAuditor {
 
     static func audit(events: [TelemetryEvent], feedBuffer: [OrganicTweet], lists: [TopicFollowList], settings: FilterSettings) -> [AuditedAccount] {
         var acc: [String: Accumulator] = [:]
+        // Only genuine slop decisions count. User-preference filters
+        // (filtered_repost/filtered_quote/filtered_reply/filtered_blue-reply)
+        // and muted are never slop, even if a legacy event still carries a
+        // filter reason under a slop decision.
         let slopDecisions: Set<String> = ["ai_slop", "slop", "ad"]
+        let filterReasons: Set<String> = ["repost", "quote", "reply", "blue-reply", "muted"]
         for event in events {
             let handle = normalize(event.handle)
             guard !handle.isEmpty else { continue }
             var a = acc[handle] ?? Accumulator()
             a.postsSeen += 1
-            if slopDecisions.contains(event.decision.lowercased()) {
+            let decision = event.decision.lowercased()
+            if slopDecisions.contains(decision), !decision.hasPrefix("filtered_"), decision != "muted",
+               !filterReasons.contains(event.reason.lowercased()) {
                 a.slopCount += 1
                 if !event.reason.isEmpty { a.reasons.append(event.reason) }
                 if a.snippet.isEmpty { a.snippet = event.snippet }

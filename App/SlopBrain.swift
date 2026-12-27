@@ -20,6 +20,8 @@ struct AppleEnumVerdict {
     @Guide(description: "One short verbatim phrase from the post")
     var evidence: String
     var category: ApplePostCategory
+    @Guide(description: "Slop confidence from 0 (definitely genuine post) to 100 (blatant spam/slop)", .range(0...100))
+    var confidence: Int
 }
 #endif
 
@@ -29,7 +31,7 @@ Classify the post into exactly one category. Default to a benign category (techn
 - news: reporting a specific news event, announcement, or release.
 - opinion: a viewpoint, joke, story, or personal take without asking for engagement or promising rewards.
 - personal: personal life, hobby, or everyday update.
-- promotionalGiveaway: ONLY if the post offers a prize, giveaway, airdrop, or free money/crypto to the READER in exchange for an action (follow, like, repost/RT, comment, or posting a wallet address), or asks the reader to send crypto to receive crypto back. Mentioning a product, open-sourcing a project, price, discount, sale, warranty, free/open-source software, or a free trial alone is NOT a giveaway.
+- promotionalGiveaway: ONLY for literal sweepstakes, contests, or airdrops offering cash, prizes, or crypto in exchange for following, liking, reposting, commenting, or dropping a wallet address, or asking the reader to send crypto to receive crypto back. Product announcements, free tiers, open-source or free model releases, free guides/tutorials, 'Register for free', 'Watch Now' links, newsletters, journalism, and visual demos are technical or news — NEVER promotionalGiveaway. Mentioning a product, open-sourcing a project, price, discount, sale, warranty, free/open-source software, or a free trial alone is NOT a giveaway.
 - engagementPrompt: ONLY if the post explicitly asks the reader to follow, like, repost, or comment in order to get a DM, link, giveaway entry, or follow-back. A plain link, download, or call to try a product is not an engagement prompt.
 - genericHypeThread: hollow viral hook like '99% of people use X wrong' or 'stop scrolling, 15 secret prompts' with no concrete technical specifics, often promising income.
 Examples:
@@ -38,11 +40,14 @@ Post: "Gemma 4 E4B now runs on the Apple Neural Engine after I rebuilt the packi
 Post: "Apple announced a new MacBook Air today." -> news
 Post: "Unpopular opinion: most AI benchmarks measure prompt luck more than model quality." -> opinion
 Post: "Introducing Kestrel: an open-source build runner. It can cache builds and sign artifacts. Get the mac app below." -> technical
-Post: "Here is a new CLI tool for inspecting network logs. Free and open-source. Download below." -> opinion
+Post: "Here is a new CLI tool for inspecting network logs. Free and open-source. Download below." -> technical
+Post: "Try our new model for free — it runs locally and supports tool calling." -> technical, confidence 5
+Post: "Watch Now: deep dive on GPUs — free GPU guide for beginners." -> technical, confidence 10
 Post: "The new phone costs $899 with a 2-year warranty, currently 10% off." -> technical
 Post: "Comment AI and I will DM you my 100 prompts (must follow + RT)" -> engagementPrompt
 Post: "FREE $1,000 USDT GIVEAWAY! Follow, like, RT and comment your wallet address." -> promotionalGiveaway
-Reply with one short verbatim evidence phrase from the post, then the category.
+Confidence: 0-25 for genuine technical, news, opinion, or personal posts; 30-60 for borderline hype or self-promo; 70-100 for unmistakable slop.
+Reply with one short verbatim evidence phrase from the post, then the category, then the slop confidence.
 """
 
 struct SystemOneResponse: Decodable {
@@ -507,8 +512,8 @@ final class SlopBrain: ObservableObject {
         var tweetsByID: [String: OrganicTweet] = [:]
         for tweet in candidates { tweetsByID[tweet.id] = tweet }
         for verdict in verdicts {
-            // Guardrail passes are transient, not verdicts: never cache them.
-            guard verdict.reason != "apple_guardrail_pass" else { continue }
+            // Guardrail passes and timeouts are transient, not verdicts: never cache them.
+            guard verdict.reason != "apple_guardrail_pass", verdict.reason != "apple_ai_timeout" else { continue }
             guard let tweet = tweetsByID[verdict.id] else { continue }
             let key = Self.verdictCacheKey(for: verdict.id, settings: settings)
             if verdictCache[key] == nil, verdictCache.count >= 2_000,
@@ -698,6 +703,30 @@ final class SlopBrain: ObservableObject {
         return false
     }
 
+#if canImport(FoundationModels)
+    private struct AppleAITimeoutError: Error {}
+
+    @available(iOS 26.0, *)
+    private func respondWithTimeout(session: LanguageModelSession, prompt: String)
+        async throws -> LanguageModelSession.Response<AppleEnumVerdict> {
+        try await withThrowingTaskGroup(of: LanguageModelSession.Response<AppleEnumVerdict>.self) { group in
+            group.addTask {
+                try await session.respond(
+                    to: prompt,
+                    generating: AppleEnumVerdict.self,
+                    options: GenerationOptions(temperature: 0.0))
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: 12_000_000_000)
+                throw AppleAITimeoutError()
+            }
+            guard let response = try await group.next() else { throw AppleAITimeoutError() }
+            group.cancelAll()
+            return response
+        }
+    }
+#endif
+
     private func classifyWithAppleIntelligence(_ tweets: [OrganicTweet], settings: FilterSettings,
                                                telemetry: TelemetryStore?) async -> [SlopVerdict] {
 #if canImport(FoundationModels)
@@ -717,21 +746,47 @@ final class SlopBrain: ObservableObject {
                 let snippet = xgateLimited(tweet.text, to: 1200)
                 let started = Date()
                 do {
-                    let response = try await session.respond(
-                        to: "Post by @\(handle):\n\(snippet)",
-                        generating: AppleEnumVerdict.self,
-                        options: GenerationOptions(temperature: 0.0))
+                    let response = try await respondWithTimeout(
+                        session: session, prompt: "Post by @\(handle):\n\(snippet)")
                     let latencyMs = Date().timeIntervalSince(started) * 1_000
-                    let category = response.content.category
-                    let isSlop = category == .promotionalGiveaway || category == .engagementPrompt || category == .genericHypeThread
-                    let verdict = SlopVerdict(
+                    let verdict = response.content
+                    let rawScore = Double(min(100, max(0, verdict.confidence))) / 100.0
+                    let isSlopCategory = verdict.category == .promotionalGiveaway || verdict.category == .engagementPrompt || verdict.category == .genericHypeThread
+                    let score = isSlopCategory ? max(0.35, rawScore) : min(0.45, rawScore)
+                    let isSlop = isSlopCategory && score >= settings.aiSlopThreshold
+                    let slopVerdict = SlopVerdict(
                         id: tweet.id, isSlop: isSlop,
-                        score: isSlop ? 0.92 : 0.08,
-                        reason: xgateLimited("\(category.rawValue): \(response.content.evidence.prefix(60))", to: 500),
+                        score: score,
+                        reason: xgateLimited("\(verdict.category.rawValue): \(verdict.evidence.prefix(60))", to: 500),
                         source: "appleIntelligence", action: settings.slopAction.rawValue)
-                    verdicts.append(verdict)
-                    emitTelemetry(for: verdict, tweet: tweet, engine: "apple_ai",
+                    verdicts.append(slopVerdict)
+                    emitTelemetry(for: slopVerdict, tweet: tweet, engine: "apple_ai",
                                   latencyMs: latencyMs, settings: settings, telemetry: telemetry)
+                } catch is AppleAITimeoutError {
+                    let latencyMs = Date().timeIntervalSince(started) * 1_000
+                    if let telemetry {
+                        telemetry.log(TelemetryEvent(
+                            ts: xgateTelemetryTimestamp(),
+                            device: TelemetryStore.deviceModelIdentifier(),
+                            app_version: xgateTelemetryAppVersion(),
+                            surface: tweet.surface,
+                            tweet_id: tweet.id,
+                            handle: tweet.handle,
+                            is_blue: tweet.isBlue ? 1 : 0,
+                            is_reply: tweet.isReply ? 1 : 0,
+                            is_repost: tweet.isRepost ? 1 : 0,
+                            has_media: tweet.hasMedia ? 1 : 0,
+                            snippet: String(tweet.text.prefix(240)),
+                            decision: "apple_ai_timeout",
+                            engine: "apple_ai",
+                            score: 0.0,
+                            reason: "apple_ai_timeout",
+                            latency_ms: latencyMs),
+                            settings: settings)
+                    }
+                    verdicts.append(SlopVerdict(id: tweet.id, isSlop: false, score: 0.0,
+                                                reason: "apple_ai_timeout",
+                                                source: "appleIntelligence", action: settings.slopAction.rawValue))
                 } catch {
                     // Guardrail / sensitive-content errors must never flag a
                     // post as slop and must not abort the batch. Emit a clean

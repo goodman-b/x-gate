@@ -380,11 +380,33 @@ struct XWebView: UIViewRepresentable {
             let isReply = flagValue(body["isReply"])
             let isRepost = flagValue(body["isRepost"])
             let hasMedia = flagValue(body["hasMedia"])
-            settings.record(category: category, count: 1, reason: reason,
+            let normalizedCategory = category.lowercased()
+            let normalizedReason = reason.lowercased()
+            // User-preference filters (repost/quote/reply/blue-reply/muted) are
+            // not heuristic slop: keep them out of slopBlocked and out of the
+            // heuristic engine so Prune/search rates stay accurate.
+            let filterReasons: Set<String> = ["repost", "quote", "reply", "blue-reply", "muted"]
+            let isMuted = normalizedCategory == "muted" || normalizedReason == "muted"
+            let isFilter = normalizedCategory == "filter" || filterReasons.contains(normalizedReason)
+            let statsCategory = (isMuted || isFilter) ? "clutter" : category
+            settings.record(category: statsCategory, count: 1, reason: reason,
                             handle: handle, snippet: snippet, tweetId: tweetID,
                             score: score, surface: surface)
-            let normalizedCategory = category.lowercased()
-            let engine = normalizedCategory == "slop" || normalizedCategory.contains("heuristic") ? "heuristic" : "js_filter"
+            let decision: String
+            let engine: String
+            if isMuted {
+                decision = "muted"
+                engine = "js_filter"
+            } else if isFilter {
+                decision = "filtered_\(normalizedReason)"
+                engine = "js_filter"
+            } else if normalizedCategory == "slop" {
+                decision = "slop"
+                engine = "heuristic"
+            } else {
+                decision = category
+                engine = normalizedCategory.contains("heuristic") ? "heuristic" : "js_filter"
+            }
             telemetry.log(TelemetryEvent(
                 ts: xgateWebTelemetryTimestamp(),
                 device: TelemetryStore.deviceModelIdentifier(),
@@ -397,7 +419,7 @@ struct XWebView: UIViewRepresentable {
                 is_repost: isRepost,
                 has_media: hasMedia,
                 snippet: snippet,
-                decision: category,
+                decision: decision,
                 engine: engine,
                 score: score ?? 0,
                 reason: reason,
