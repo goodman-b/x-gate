@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var canGoBack = false
     @State private var backTrigger = 0
     @State private var homeTrigger = 0
+    @State private var selectedPinnedListID: String? = nil
     @State private var capsuleOffset: CGSize = .zero
     @State private var capsuleDragStart: CGSize = .zero
     @State private var activePost: ActivePostContext? = nil
@@ -63,6 +64,14 @@ struct ContentView: View {
                          reloadTrigger: $reloadTrigger, hidePostID: $hidePostID, backTrigger: $backTrigger, homeTrigger: $homeTrigger,
                          onActivePost: { activePost = $0 }, onQuickBlockPost: { activeSheet = .postAction($0) }, onCanGoBackChange: { canGoBack = $0 }) { url in activeSheet = .safari(url) }
                     .ignoresSafeArea(edges: .bottom)
+                if let activeList = topicLists.pinnedLists.first(where: { $0.id == selectedPinnedListID }) {
+                    NativeListTimelineBody(list: activeList, topicLists: topicLists, videoDownloader: videoDownloader, topInset: 54) { url in
+                        selectedPinnedListID = nil
+                        navigateTarget = url
+                    }
+                    .background(Color.black.ignoresSafeArea())
+                    .transition(.opacity)
+                }
                 HStack(spacing: 7) {
                     if canGoBack {
                         Button { backTrigger += 1 } label: {
@@ -176,24 +185,56 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .top) {
-            if let msg = videoDownloader.toastMessage {
-                HStack(spacing: 8) {
-                    if videoDownloader.isDownloading {
-                        ProgressView().tint(.white)
-                    } else {
-                        Image(systemName: videoDownloader.toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .foregroundStyle(videoDownloader.toastIsError ? Color.red : Color.green)
+            VStack(spacing: 8) {
+                if !topicLists.pinnedLists.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button { selectedPinnedListID = nil } label: {
+                                Label("Home", systemImage: "house.fill").font(.caption.bold())
+                                    .foregroundStyle(selectedPinnedListID == nil ? .white : .secondary)
+                                    .padding(.horizontal, 12).padding(.vertical, 8)
+                                    .background((selectedPinnedListID == nil ? Color.blue : Color.white).opacity(selectedPinnedListID == nil ? 0.9 : 0.07), in: Capsule())
+                                    .overlay(Capsule().stroke(selectedPinnedListID == nil ? Color.blue : Color.white.opacity(0.15), lineWidth: 0.5))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("pinnedTimeline.home")
+                            ForEach(topicLists.pinnedLists) { list in
+                                Button { selectedPinnedListID = list.id } label: {
+                                    Label(list.name, systemImage: "pin.fill").font(.caption.bold())
+                                        .foregroundStyle(selectedPinnedListID == list.id ? .white : .secondary)
+                                        .padding(.horizontal, 12).padding(.vertical, 8)
+                                        .background((selectedPinnedListID == list.id ? Color.blue : Color.white).opacity(selectedPinnedListID == list.id ? 0.9 : 0.07), in: Capsule())
+                                        .overlay(Capsule().stroke(selectedPinnedListID == list.id ? Color.blue : Color.white.opacity(0.15), lineWidth: 0.5))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("pinnedTimeline.\(list.id)")
+                            }
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 6)
                     }
-                    Text(msg).font(.caption.bold()).foregroundStyle(.white).lineLimit(2)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Color.black.opacity(0.55), in: Capsule())
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
-                .padding(.top, 12)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                if let msg = videoDownloader.toastMessage {
+                    HStack(spacing: 8) {
+                        if videoDownloader.isDownloading {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: videoDownloader.toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .foregroundStyle(videoDownloader.toastIsError ? Color.red : Color.green)
+                        }
+                        Text(msg).font(.caption.bold()).foregroundStyle(.white).lineLimit(2)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
+            .padding(.top, 12)
         }
         .animation(.snappy(duration: 0.25), value: videoDownloader.toastMessage)
         .onChange(of: videoDownloader.fallbackShareURL) { _, url in
@@ -210,6 +251,12 @@ struct ContentView: View {
             fallbackShareTask?.cancel()
             fallbackShareTask = nil
         }
+        .onChange(of: topicLists.pinnedLists.map(\.id)) { _, _ in
+            if let selectedPinnedListID, !topicLists.pinnedLists.contains(where: { $0.id == selectedPinnedListID }) {
+                self.selectedPinnedListID = nil
+            }
+        }
+        .onChange(of: homeTrigger) { _, _ in selectedPinnedListID = nil }
         .task {
             slopBrain.refreshAppleIntelligenceStatus()
             if listsManager.subscriptions.contains(where: { $0.enabled && $0.lastUpdated == nil }) {

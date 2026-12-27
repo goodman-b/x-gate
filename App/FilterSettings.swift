@@ -416,10 +416,10 @@ final class FilterSettings: ObservableObject {
     @Published var vipHandlesText: String = "" { didSet { defaults.set(vipHandlesText, forKey: "vipHandlesText") } }
     @Published var aiEngine: AIEngineMode = .auto { didSet { defaults.set(aiEngine.rawValue, forKey: "aiEngine") } }
     @Published var fleetJudgeURL: String = "" { didSet { defaults.set(fleetJudgeURL, forKey: "fleetJudgeURL") } }
-    @Published var judgeProvider: JudgeProviderPreset = .jevCloud { didSet { defaults.set(judgeProvider.rawValue, forKey: "judgeProvider") } }
+    @Published var judgeProvider: JudgeProviderPreset = .custom { didSet { defaults.set(judgeProvider.rawValue, forKey: "judgeProvider") } }
     @Published var judgeModel: String = "" { didSet { defaults.set(judgeModel, forKey: "judgeModel") } }
     @Published var judgeAPIKey: String = "" { didSet { guard !isLoading else { return }; if judgeAPIKey.isEmpty { KeychainStore.delete(key: "judgeAPIKey") } else { KeychainStore.save(key: "judgeAPIKey", value: judgeAPIKey) } } }
-    @Published var byoProvider: BYOProviderPreset = .openai { didSet { defaults.set(byoProvider.rawValue, forKey: "byoProvider") } }
+    @Published var byoProvider: BYOProviderPreset = .local { didSet { defaults.set(byoProvider.rawValue, forKey: "byoProvider") } }
     @Published var byoBaseURL: String = "" { didSet { defaults.set(byoBaseURL, forKey: "byoBaseURL") } }
     @Published var byoModel: String = "" { didSet { defaults.set(byoModel, forKey: "byoModel") } }
     @Published var byoAPIKey: String = "" { didSet { guard !isLoading else { return }; if byoAPIKey.isEmpty { KeychainStore.delete(key: "byoAPIKey") } else { KeychainStore.save(key: "byoAPIKey", value: byoAPIKey) } } }
@@ -502,7 +502,7 @@ final class FilterSettings: ObservableObject {
         judgeModel = defaults.string(forKey: "judgeModel") ?? ""
         judgeAPIKey = KeychainStore.load(key: "judgeAPIKey")
         if let raw = defaults.string(forKey: "byoProvider") {
-            byoProvider = BYOProviderPreset(rawValue: raw) ?? .openai
+            byoProvider = BYOProviderPreset(rawValue: raw) ?? .local
         }
         byoBaseURL = defaults.string(forKey: "byoBaseURL") ?? ""
         byoModel = defaults.string(forKey: "byoModel") ?? ""

@@ -505,6 +505,57 @@ final class TopicListsAndFilterListsTests: XCTestCase {
         XCTAssertTrue(manager.nativeFeedError?.contains("native boom") ?? false)
     }
 
+
+    func testFreshSettingsAreFullyLocalByDefault() {
+        let d = UserDefaults.standard
+        let keys = [
+            "aiEngine", "fleetJudgeURL", "judgeProvider", "judgeModel",
+            "byoProvider", "byoBaseURL", "byoModel",
+            "telemetryEnabled", "telemetryAutoSync", "telemetryEndpointURL",
+            "stripAds", "showVideoDownloadButton"
+        ]
+        keys.forEach { d.removeObject(forKey: $0) }
+        let settings = FilterSettings()
+        settings.judgeAPIKey = ""
+        settings.byoAPIKey = ""
+        XCTAssertEqual(settings.aiEngine, .auto)
+        XCTAssertFalse(settings.isJudgeConfigured)
+        XCTAssertEqual(settings.judgeProvider, .custom)
+        XCTAssertEqual(settings.byoProvider, .local)
+        XCTAssertTrue(settings.byoBaseURL.isEmpty)
+        XCTAssertTrue(settings.telemetryEndpointURL.isEmpty)
+        XCTAssertFalse(settings.telemetryAutoSync)
+        XCTAssertTrue(settings.stripAds)
+        XCTAssertTrue(settings.showVideoDownloadButton)
+    }
+
+    func testPinnedFollowListsDefaultToggleAndCache() throws {
+        let manager = TopicListsManager()
+        let list = manager.createList(name: "Pinned GPU", topic: "GPU", handles: ["gpuvoice"])
+        defer { manager.deleteList(id: list.id) }
+        XCTAssertTrue(list.isPinned)
+        XCTAssertTrue(manager.pinnedLists.contains(where: { $0.id == list.id }))
+        manager.setPinned(false, for: list.id)
+        XCTAssertFalse(manager.pinnedLists.contains(where: { $0.id == list.id }))
+        XCTAssertFalse(manager.lists.first(where: { $0.id == list.id })?.isPinned ?? true)
+        manager.setPinned(true, for: list.id)
+        XCTAssertTrue(manager.pinnedLists.contains(where: { $0.id == list.id }))
+
+        let legacyJSON = #"{"id":"legacy-1","name":"Legacy","topic":"GPU","handles":["gpuvoice"],"createdAt":720000000}"#
+        let legacy = try JSONDecoder().decode(TopicFollowList.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(legacy.isPinned)
+        let encoded = try JSONEncoder().encode(list)
+        let decoded = try JSONDecoder().decode(TopicFollowList.self, from: encoded)
+        XCTAssertEqual(decoded.isPinned, list.isPinned)
+
+        manager.loadNativeFeed(for: list)
+        guard let request = manager.pendingSearchRequest else { XCTFail("expected pending request"); return }
+        let tweet: [String: Any] = ["id": "pin1", "handle": "gpuvoice", "name": "GPU Voice", "bio": "", "text": "Pinned post", "likes": 1, "retweets": 0, "views": 10, "createdAt": "2026-01-01", "url": "https://x.com/gpuvoice/status/pin1"]
+        manager.handleSearchResult(["requestId": request.id, "ok": true, "status": 200, "tweets": [tweet], "users": []])
+        XCTAssertEqual(manager.cachedFeedsByListID[list.id]?.first?.id, "pin1")
+        XCTAssertEqual(manager.tweets(for: list.id).first?.id, "pin1")
+    }
+
     func testFormatFollowerCount() {
         XCTAssertEqual(TopicListsManager.formatFollowerCount(0), "0")
         XCTAssertEqual(TopicListsManager.formatFollowerCount(999), "999")

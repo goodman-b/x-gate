@@ -10,13 +10,15 @@ struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
     var topic: String
     var handles: [String]
     var createdAt: Date = Date()
+    var isPinned: Bool = true
 
-    init(id: String = UUID().uuidString, name: String, topic: String, handles: [String] = [], createdAt: Date = Date()) {
+    init(id: String = UUID().uuidString, name: String, topic: String, handles: [String] = [], createdAt: Date = Date(), isPinned: Bool = true) {
         self.id = id
         self.name = name
         self.topic = topic
         self.handles = Self.normalize(handles)
         self.createdAt = createdAt
+        self.isPinned = isPinned
     }
 
     static func isValidHandle(_ h: String) -> Bool {
@@ -41,7 +43,7 @@ struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, topic, handles, createdAt
+        case id, name, topic, handles, createdAt, isPinned
     }
 
     init(from decoder: Decoder) throws {
@@ -51,6 +53,7 @@ struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
         topic = try container.decode(String.self, forKey: .topic)
         handles = Self.normalize(try container.decodeIfPresent([String].self, forKey: .handles) ?? [])
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? true
     }
 
     func encode(to encoder: Encoder) throws {
@@ -60,6 +63,7 @@ struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
         try container.encode(topic, forKey: .topic)
         try container.encode(handles, forKey: .handles)
         try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(isPinned, forKey: .isPinned)
     }
 }
 
@@ -153,8 +157,24 @@ final class TopicListsManager: ObservableObject {
     @Published var nativeFeedTweets: [NativeFeedTweet] = []
     @Published var isLoadingNativeFeed: Bool = false
     @Published var nativeFeedError: String?
+    @Published var cachedFeedsByListID: [String: [NativeFeedTweet]] = [:]
+
+    var pinnedLists: [TopicFollowList] { lists.filter(\.isPinned) }
+
+    func setPinned(_ pinned: Bool, for id: String) {
+        guard let index = lists.firstIndex(where: { $0.id == id }) else { return }
+        lists[index].isPinned = pinned
+    }
+
+    func tweets(for listId: String) -> [NativeFeedTweet] {
+        if let cached = cachedFeedsByListID[listId] { return cached }
+        if lastNativeFeedListId == listId { return nativeFeedTweets }
+        return []
+    }
+
     private var searchTimeoutTask: Task<Void, Never>?
     private var activeRequestId: String?
+    private var lastNativeFeedListId: String?
     private var lastSearchSettings: FilterSettings?
     private var fallbackTweets: [OrganicTweet] = []
 
@@ -320,6 +340,7 @@ final class TopicListsManager: ObservableObject {
         activeRequestId = req.id
         searchTimeoutTask?.cancel()
         isSearchingTopic = false
+        lastNativeFeedListId = list.id
         pendingSearchRequest = req; isLoadingNativeFeed = true; nativeFeedError = nil; nativeFeedTweets = []
         scheduleSearchTimeout(for: req, settings: nil)
     }
@@ -369,7 +390,7 @@ final class TopicListsManager: ObservableObject {
         let tweets = decodeArray(SearchTweetPayload.self, from: body["tweets"])
         let feedTweets = tweets.compactMap { Self.nativeTweet(from: $0) }
         if req.isNativeFeed {
-            isLoadingNativeFeed = false; nativeFeedTweets = feedTweets; nativeFeedError = feedTweets.isEmpty ? "No recent posts from these accounts." : nil
+            isLoadingNativeFeed = false; nativeFeedTweets = feedTweets; if let listId = req.listId { cachedFeedsByListID[listId] = feedTweets; lastNativeFeedListId = listId }; nativeFeedError = feedTweets.isEmpty ? "No recent posts from these accounts." : nil
             logDiscover(decision: feedTweets.isEmpty ? "discover_err" : "discover_ok", reason: "native feed: \(feedTweets.count) posts", query: req.query)
             return
         }

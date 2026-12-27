@@ -8,8 +8,8 @@ settings:
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
     PRODUCT_BUNDLE_IDENTIFIER: app.xtrmntr.client
-    MARKETING_VERSION: "2.8.3"
-    CURRENT_PROJECT_VERSION: "36"
+    MARKETING_VERSION: "2.9.0"
+    CURRENT_PROJECT_VERSION: "37"
 targets:
   XGate:
     type: application
@@ -24,8 +24,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: xtrmntr
-        CFBundleShortVersionString: "2.8.3"
-        CFBundleVersion: "36"
+        CFBundleShortVersionString: "2.9.0"
+        CFBundleVersion: "37"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

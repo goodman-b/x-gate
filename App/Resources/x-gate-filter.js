@@ -884,6 +884,41 @@
       document.querySelectorAll('article[data-xgate-qb="1"]').forEach(function (art) { art.removeAttribute("data-xgate-qb"); });
     } catch (_) {}
   }
+  function findEngagementGroup(art) {
+    if (!art) return null;
+    var groups = [];
+    try {
+      if (art.querySelectorAll) {
+        var found = art.querySelectorAll("[role='group']");
+        if (found) for (var i = 0; i < found.length; i++) if (found[i] && found[i].appendChild) groups.push(found[i]);
+      }
+    } catch (_) {}
+    if (!groups.length && art.querySelector) {
+      try { var single = art.querySelector("[role='group']"); if (single && single.appendChild) groups = [single]; } catch (_) {}
+    }
+    if (!groups.length) return null;
+    function hasDesc(g, sel) {
+      try { if (g.querySelectorAll) { var r = g.querySelectorAll(sel); if (r && r.length) return true; } } catch (_) {}
+      try { if (g.querySelector) return !!g.querySelector(sel); } catch (_) {}
+      return false;
+    }
+    function isEngagement(g) {
+      if (hasDesc(g, '[data-testid="reply"],[data-testid="retweet"],[data-testid="like"],[data-testid="share"]')) return true;
+      var label = ""; try { label = g.getAttribute ? String(g.getAttribute("aria-label") || "") : String(g.getAttribute || ""); } catch (_) {}
+      if (/repl|repost|like|bookmark/i.test(label)) return true;
+      if (hasDesc(g, '[aria-label*="Reply" i],[aria-label*="Like" i],[aria-label*="Repost" i],[aria-label*="Bookmark" i],[aria-label*="Share" i]')) return true;
+      return false;
+    }
+    var candidates = [];
+    for (var j = 0; j < groups.length; j++) {
+      var g = groups[j];
+      if (g.closest && g.closest("article") !== art) continue;
+      candidates.push(g);
+    }
+    for (var k = 0; k < candidates.length; k++) if (isEngagement(candidates[k])) return candidates[k];
+    if (candidates.length === 1 && groups.length === 1 && !hasDesc(candidates[0], 'img,video,[data-testid="tweetPhoto"],[data-testid="videoPlayer"]')) return candidates[0];
+    return null;
+  }
   function applyVideoDownloadButtons() {
     try {
       var cfg = getConfig();
@@ -897,11 +932,12 @@
         if (!post) return;
         var info = videoMediaMap.get(post.id) || findArticleVideoFallback(art);
         if (!info) return;
-        var group = null; try { group = art.querySelector && art.querySelector("[role='group']"); } catch (_) {}
+        var group = findEngagementGroup(art);
         var parent = group && group.appendChild ? group : null;
         if (!parent) { var caret = art.querySelector('[data-testid="caret"]'); parent = caret && caret.parentNode; if (!caret || !parent || !parent.appendChild) return; }
         var existingDl = art.querySelector && art.querySelector('[data-xgate-dl-btn]');
         if (existingDl && existingDl.parentNode === parent) return;
+        if (existingDl && existingDl.parentNode !== parent) { if (existingDl.remove) existingDl.remove(); else if (existingDl.parentNode && existingDl.parentNode.removeChild) existingDl.parentNode.removeChild(existingDl); }
         if (parent.querySelector && parent.querySelector('[data-xgate-dl-btn]')) return;
         var button = document.createElement("button");
         button.type = "button";
@@ -941,12 +977,13 @@
       tweetArticles().forEach(function (art) {
         var post = postContextFromArticle(art);
         if (!post) return;
-        var group = null; try { group = art.querySelector && art.querySelector("[role='group']"); } catch (_) {}
-        var caret = art.querySelector('[data-testid="caret"]') || art.querySelector('[aria-label="More"]');
+        var group = findEngagementGroup(art);
+        var caret = art.querySelector('[data-testid="caret"]');
         var parent = (group && group.appendChild) ? group : (caret && caret.parentNode);
         if (!parent || !parent.appendChild) return;
         var existingQb = art.querySelector && art.querySelector(".xgate-qb-btn");
         if (existingQb && existingQb.parentNode === parent) { art.setAttribute("data-xgate-qb", "1"); return; }
+        if (existingQb && existingQb.parentNode !== parent) { if (existingQb.remove) existingQb.remove(); else if (existingQb.parentNode && existingQb.parentNode.removeChild) existingQb.parentNode.removeChild(existingQb); }
         if (art.getAttribute("data-xgate-qb") === "1" && existingQb && existingQb.parentNode === parent) return;
         if (parent.querySelector && parent.querySelector(".xgate-qb-btn")) { art.setAttribute("data-xgate-qb", "1"); return; }
         var button = document.createElement("button");
@@ -1121,7 +1158,7 @@
     try { if (typeof document !== "undefined" && document.addEventListener) { document.addEventListener("play", syncActivePost, true); document.addEventListener("playing", syncActivePost, true); document.addEventListener("loadedmetadata", syncActivePost, true); } } catch (_) {}
     if (typeof window.setInterval === "function") window.setInterval(syncActivePost, 600);
   }
-  var api = { sniffGraphQLParams: typeof sniffGraphQLParams !== "undefined" ? sniffGraphQLParams : null, getPendingNativeSearch: function () { return pendingNativeSearch; }, parseVideoResolution: parseVideoResolution, selectVideoVariant: selectVideoVariant, processTweetVideoMedia: processTweetVideoMedia, findArticleVideoFallback: findArticleVideoFallback, parseUser: parseUser, unwrapTweetResult: unwrapTweetResult, parseSearchTimeline: parseSearchTimeline, PUBLIC_WEB_BEARER: PUBLIC_WEB_BEARER, findDocumentVideoFallback: findDocumentVideoFallback, syncActivePost: syncActivePost, extractTweetText: extractTweetText, meaningfulTextLength: meaningfulTextLength, isOrganicWorthy: isOrganicWorthy, videoMediaMap: videoMediaMap, annotateArticles: typeof annotateArticles !== "undefined" ? annotateArticles : null, extractPostContext: typeof postContextFromArticle !== "undefined" ? postContextFromArticle : null, applyVideoDownloadButtons: typeof applyVideoDownloadButtons !== "undefined" ? applyVideoDownloadButtons : null, isTelemetryURL: isTelemetryURL, isExtraBlockedURL: isExtraBlockedURL, filterGraphQLPayload: filterGraphQLPayload, detectSurface: detectSurface, isGraphQLOrTimeline: isGraphQLOrTimeline, isPromotedEntry: isPromotedEntry, isClutterEntry: isClutterEntry, matchesSlop: matchesSlop, getConfig: getConfig, DEFAULT_CONFIG: DEFAULT_CONFIG, scoreSlop: scoreSlop, isMuted: isMuted, containsWholeWord: containsWholeWord, isValidRegex: isValidRegex, foldText: foldText, MuteEngine: MuteEngine, cleanExpandedUrl: cleanExpandedUrl, cleanLinksIn: cleanLinksIn, extractTweet: extractTweet, applyCosmeticCSS: applyCosmeticCSS, applyDomVerdicts: applyDomVerdicts, verdictMap: verdictMap, revealedIds: revealedIds, getVerdicts: function () { return Array.from(verdictMap.values()); }, resetSessionState: resetSessionState, isParody: isParody, hasCommunityNoteIn: hasCommunityNoteIn };
+  var api = { sniffGraphQLParams: typeof sniffGraphQLParams !== "undefined" ? sniffGraphQLParams : null, getPendingNativeSearch: function () { return pendingNativeSearch; }, findEngagementGroup: typeof findEngagementGroup !== "undefined" ? findEngagementGroup : null, parseVideoResolution: parseVideoResolution, selectVideoVariant: selectVideoVariant, processTweetVideoMedia: processTweetVideoMedia, findArticleVideoFallback: findArticleVideoFallback, parseUser: parseUser, unwrapTweetResult: unwrapTweetResult, parseSearchTimeline: parseSearchTimeline, PUBLIC_WEB_BEARER: PUBLIC_WEB_BEARER, findDocumentVideoFallback: findDocumentVideoFallback, syncActivePost: syncActivePost, extractTweetText: extractTweetText, meaningfulTextLength: meaningfulTextLength, isOrganicWorthy: isOrganicWorthy, videoMediaMap: videoMediaMap, annotateArticles: typeof annotateArticles !== "undefined" ? annotateArticles : null, extractPostContext: typeof postContextFromArticle !== "undefined" ? postContextFromArticle : null, applyVideoDownloadButtons: typeof applyVideoDownloadButtons !== "undefined" ? applyVideoDownloadButtons : null, applyQuickBlockButtons: typeof applyQuickBlockButtons !== "undefined" ? applyQuickBlockButtons : null, isTelemetryURL: isTelemetryURL, isExtraBlockedURL: isExtraBlockedURL, filterGraphQLPayload: filterGraphQLPayload, detectSurface: detectSurface, isGraphQLOrTimeline: isGraphQLOrTimeline, isPromotedEntry: isPromotedEntry, isClutterEntry: isClutterEntry, matchesSlop: matchesSlop, getConfig: getConfig, DEFAULT_CONFIG: DEFAULT_CONFIG, scoreSlop: scoreSlop, isMuted: isMuted, containsWholeWord: containsWholeWord, isValidRegex: isValidRegex, foldText: foldText, MuteEngine: MuteEngine, cleanExpandedUrl: cleanExpandedUrl, cleanLinksIn: cleanLinksIn, extractTweet: extractTweet, applyCosmeticCSS: applyCosmeticCSS, applyDomVerdicts: applyDomVerdicts, verdictMap: verdictMap, revealedIds: revealedIds, getVerdicts: function () { return Array.from(verdictMap.values()); }, resetSessionState: resetSessionState, isParody: isParody, hasCommunityNoteIn: hasCommunityNoteIn };
   try { globalThis.__XGATE_TEST_EXPORT__ = api; } catch (_) {}
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   try { window.__xgate = api; } catch (_) {}

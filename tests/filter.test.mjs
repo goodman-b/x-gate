@@ -1228,3 +1228,83 @@ test("api.x.com/graphql/ sniff + sessionStorage persists pendingNativeSearch acr
   assert.equal(msg.ok, true);
   assert.equal(store.__xgate_pending_search, undefined);
 });
+// ---- v2.9 engagement-bar precision ----
+function makeEngagementHarness({ groups, caret = null, more = null, id = "20260099", handle = "alice" }) {
+  const link = { href: `https://x.com/${handle}/status/${id}`, getAttribute: (k) => k === "href" ? `/${handle}/status/${id}` : null };
+  const allChildren = () => groups.flatMap((g) => g.children);
+  const art = {
+    _attrs: {},
+    getAttribute(k) { return this._attrs[k] || null; },
+    setAttribute(k, v) { this._attrs[k] = v; },
+    removeAttribute(k) { delete this._attrs[k]; },
+    querySelector(sel) {
+      if (sel === "time") return { parentNode: link };
+      if (sel.includes("User-Name")) return { querySelector: () => null };
+      if (sel === '[data-testid="caret"]') return caret;
+      if (sel === '[aria-label="More"]') return more;
+      if (sel === "[data-xgate-dl-btn]") return allChildren().find((c) => c.getAttribute && c.getAttribute("data-xgate-dl-btn")) || null;
+      if (sel === ".xgate-qb-btn") return allChildren().find((c) => c.className === "xgate-qb-btn") || null;
+      if (sel === 'a[href*="/status/"]') return link;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === "[role='group']") return groups;
+      if (sel === 'a[href*="/status/"]') return [link];
+      return [];
+    },
+  };
+  const makeBtnEl = () => {
+    const attrs = {};
+    return { type: "", className: "", textContent: "", innerHTML: "", style: {}, parentNode: null,
+      setAttribute(k, v) { attrs[k] = v; }, getAttribute(k) { return attrs[k] || null; }, addEventListener() {},
+      remove() { if (this.parentNode && this.parentNode.children) { const i = this.parentNode.children.indexOf(this); if (i >= 0) this.parentNode.children.splice(i, 1); } this.parentNode = null; } };
+  };
+  const docStub = { addEventListener() {}, createElement: () => makeBtnEl(),
+    querySelectorAll: (sel) => sel.includes("article") ? [art] : [] };
+  return { art, docStub, link };
+}
+function makeGroup({ owner, ariaLabel = null, media = false, actions = false }) {
+  const g = { style: {}, children: [], owner,
+    appendChild(c) { c.parentNode = g; g.children.push(c); },
+    closest() { return g.owner; },
+    getAttribute(k) { return k === "aria-label" ? ariaLabel : null; },
+    querySelector(sel) {
+      if (sel === "[data-xgate-dl-btn]") return g.children.find((c) => c.getAttribute && c.getAttribute("data-xgate-dl-btn")) || null;
+      if (sel === ".xgate-qb-btn") return g.children.find((c) => c.className === "xgate-qb-btn") || null;
+      if (sel.includes('data-testid="reply"')) return actions ? {} : null;
+      if (sel.includes('[aria-label*="Reply"')) return actions ? {} : null;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes("img") || sel.includes("video") || sel.includes("tweetPhoto") || sel.includes("videoPlayer")) return media ? [{}] : [];
+      if (sel.includes('data-testid="reply"') || sel.includes('[aria-label*="Reply"')) return actions ? [{}] : [];
+      return [];
+    },
+  };
+  return g;
+}
+test("Post Detail: media + nested quote groups skipped, both buttons only in outer engagement bar", () => {
+  const nestedArt = {};
+  const mediaGroup = makeGroup({ owner: null, media: true });
+  const nestedGroup = makeGroup({ owner: nestedArt, actions: true });
+  const outerGroup = makeGroup({ owner: null, ariaLabel: "28 replies, 65 reposts, 617 likes" });
+  const { art, docStub } = makeEngagementHarness({ groups: [mediaGroup, nestedGroup, outerGroup] });
+  mediaGroup.owner = art; outerGroup.owner = art;
+  const sb = loadInSandbox({ document: docStub, location: { pathname: "/alice/status/20260099", href: "https://x.com/alice/status/20260099", hostname: "x.com" } });
+  sb.__XGATE_TEST_EXPORT__.videoMediaMap.set("20260099", { url: "https://video.twimg.com/x/vid/1280x720/v720.mp4", label: "720p", isGif: false });
+  sb.__XGATE_TEST_EXPORT__.applyQuickBlockButtons();
+  sb.__XGATE_TEST_EXPORT__.applyVideoDownloadButtons();
+  assert.equal(mediaGroup.children.length, 0, "media group gets no buttons");
+  assert.equal(nestedGroup.children.length, 0, "nested quote group gets no buttons");
+  assert.equal(outerGroup.children.length, 2, "outer engagement bar gets both buttons");
+  assert.ok(outerGroup.children.some((c) => c.className === "xgate-qb-btn"), "outer has block icon");
+  assert.ok(outerGroup.children.some((c) => c.textContent === "↓"), "outer has download icon");
+});
+test("Post Detail focal article with only [aria-label=More] and no engagement bar: block not placed on More parent", () => {
+  const moreParent = { style: {}, children: [], appendChild(c) { c.parentNode = moreParent; moreParent.children.push(c); }, querySelector: () => null };
+  const moreBtn = { parentNode: moreParent };
+  const { docStub } = makeEngagementHarness({ groups: [], more: moreBtn, id: "focal1" });
+  const sb = loadInSandbox({ document: docStub, location: { pathname: "/alice/status/focal1", href: "https://x.com/alice/status/focal1", hostname: "x.com" } });
+  sb.__XGATE_TEST_EXPORT__.applyQuickBlockButtons();
+  assert.equal(moreParent.children.length, 0, "More parent must not receive quick-block button");
+});
