@@ -594,6 +594,56 @@ final class TopicListsAndFilterListsTests: XCTestCase {
         XCTAssertEqual(listAudit.first(where: { $0.handle == "noisyvoice" })?.verdict, .noisy)
     }
 
+    func testTopicFollowListDecodingWithAndWithoutXListId() throws {
+        let legacy = try JSONDecoder().decode(TopicFollowList.self, from: Data(#"{"id":"l1","name":"Legacy","topic":"GPU","handles":["gpuvoice"]}"#.utf8))
+        XCTAssertNil(legacy.xListId); XCTAssertFalse(legacy.isSyncedToX); XCTAssertNil(legacy.xListURL); XCTAssertTrue(legacy.isPrivate); XCTAssertEqual(legacy.memberCount, 0)
+        let synced = try JSONDecoder().decode(TopicFollowList.self, from: Data(#"{"id":"l2","name":"Synced","topic":"","handles":["gpuvoice"],"xListId":"12345","descriptionText":"desc","isPrivate":false,"memberCount":42,"isOwnedByMe":false,"ownerHandle":"someone","memberUserIds":{"gpuvoice":"99"}}"#.utf8))
+        XCTAssertEqual(synced.xListId, "12345"); XCTAssertTrue(synced.isSyncedToX); XCTAssertEqual(synced.xListURL?.absoluteString, "https://x.com/i/lists/12345"); XCTAssertEqual(synced.displayMemberCount, 42); XCTAssertEqual(synced.memberUserIds["gpuvoice"], "99")
+        let manager = TopicListsManager()
+        XCTAssertEqual(manager.liveFeedURL(for: synced)?.absoluteString, "https://x.com/i/lists/12345")
+        XCTAssertNotNil(manager.liveFeedURL(for: legacy))
+    }
+    func testHandleXListActionResultFetchListsPreservesDraftsAndRemovesStale() {
+        let manager = TopicListsManager()
+        let draft = manager.createList(name: "Draft", topic: "GPU", handles: ["gpuvoice"])
+        let stale = TopicFollowList(name: "Stale", topic: "", handles: [], xListId: "999"); manager.lists.append(stale)
+        manager.handleXListActionResult(["action": "fetchLists", "ok": true, "lists": [["xListId": "111", "name": "Real", "description": "d", "memberCount": 5, "isPrivate": true, "isPinned": true, "isOwnedByMe": true, "ownerHandle": "me"]]])
+        XCTAssertTrue(manager.lists.contains(where: { $0.xListId == "111" }))
+        XCTAssertTrue(manager.lists.contains(where: { $0.id == draft.id && $0.xListId == nil }))
+        XCTAssertFalse(manager.lists.contains(where: { $0.xListId == "999" }))
+        XCTAssertNotNil(manager.lastXListsSyncAt); XCTAssertEqual(manager.xListsStatus, "Synced 1 list from X"); XCTAssertFalse(manager.isSyncingXLists)
+    }
+    func testPushLocalListToXUpgradesInPlace() {
+        let manager = TopicListsManager()
+        let local = manager.createList(name: "Local", topic: "GPU", handles: ["gpuvoice"])
+        manager.pushLocalListToX(local)
+        guard let req = manager.pendingXListActions.first else { XCTFail("pending"); return }
+        manager.handleXListActionResult(["action": "createList", "requestId": req.id, "ok": true, "list": ["xListId": "222", "name": "Local", "description": "GPU", "memberCount": 1, "isPrivate": true, "isPinned": true, "isOwnedByMe": true, "ownerHandle": "me"], "addedHandles": ["gpuvoice"], "memberUserIds": ["gpuvoice": "55"]])
+        XCTAssertEqual(manager.lists.filter { $0.id == local.id }.count, 1)
+        XCTAssertEqual(manager.lists.first(where: { $0.id == local.id })?.xListId, "222")
+        XCTAssertEqual(manager.lists.first(where: { $0.id == local.id })?.memberUserIds["gpuvoice"], "55")
+        XCTAssertEqual(manager.xListsStatus, "Created \"Local\" on X")
+    }
+    func testHandleXListActionResultCreateFetchMembersRemoveSetPinnedDelete() {
+        let manager = TopicListsManager()
+        manager.handleXListActionResult(["action": "createList", "ok": true, "list": ["xListId": "333", "name": "NewX", "description": "", "memberCount": 0, "isPrivate": true, "isPinned": false, "isOwnedByMe": true, "ownerHandle": "me"], "addedHandles": [], "memberUserIds": [:]])
+        guard let list = manager.lists.first(where: { $0.xListId == "333" }) else { XCTFail("no list"); return }
+        XCTAssertTrue(list.isSyncedToX)
+        manager.loadingMembersListIDs.insert(list.id)
+        manager.handleXListActionResult(["action": "fetchMembers", "ok": true, "listId": "333", "members": [["handle": "@GPUVoice", "userId": "77"], ["handle": "chipnews", "rest_id": "88"]]])
+        XCTAssertEqual(manager.lists.first(where: { $0.xListId == "333" })?.handles, ["gpuvoice", "chipnews"])
+        XCTAssertEqual(manager.lists.first(where: { $0.xListId == "333" })?.memberUserIds["gpuvoice"], "77")
+        XCTAssertFalse(manager.loadingMembersListIDs.contains(list.id))
+        let tokenBefore = manager.xHomeNeedsRefreshToken
+        manager.handleXListActionResult(["action": "setPinned", "ok": true, "listId": "333", "pinned": true])
+        XCTAssertTrue(manager.lists.first(where: { $0.xListId == "333" })?.isPinned ?? false)
+        XCTAssertEqual(manager.xHomeNeedsRefreshToken, tokenBefore + 1)
+        manager.handleXListActionResult(["action": "removeMember", "ok": true, "listId": "333", "handle": "gpuvoice"])
+        XCTAssertNil(manager.lists.first(where: { $0.xListId == "333" })?.memberUserIds["gpuvoice"])
+        manager.handleXListActionResult(["action": "deleteList", "ok": true, "listId": "333"])
+        XCTAssertEqual(manager.xListsStatus, "Deleted list from X")
+    }
+
     func testFormatFollowerCount() {
         XCTAssertEqual(TopicListsManager.formatFollowerCount(0), "0")
         XCTAssertEqual(TopicListsManager.formatFollowerCount(999), "999")

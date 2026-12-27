@@ -11,14 +11,32 @@ struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
     var handles: [String]
     var createdAt: Date = Date()
     var isPinned: Bool = true
+    var xListId: String? = nil
+    var descriptionText: String = ""
+    var isPrivate: Bool = true
+    var memberCount: Int = 0
+    var isOwnedByMe: Bool = true
+    var ownerHandle: String = ""
+    var memberUserIds: [String: String] = [:]
 
-    init(id: String = UUID().uuidString, name: String, topic: String, handles: [String] = [], createdAt: Date = Date(), isPinned: Bool = true) {
+    var isSyncedToX: Bool { !(xListId ?? "").isEmpty }
+    var xListURL: URL? { guard let id = xListId, !id.isEmpty else { return nil }; return URL(string: "https://x.com/i/lists/\(id)") }
+    var displayMemberCount: Int { max(handles.count, memberCount) }
+
+    init(id: String = UUID().uuidString, name: String, topic: String, handles: [String] = [], createdAt: Date = Date(), isPinned: Bool = true, xListId: String? = nil, descriptionText: String = "", isPrivate: Bool = true, memberCount: Int = 0, isOwnedByMe: Bool = true, ownerHandle: String = "", memberUserIds: [String: String] = [:]) {
         self.id = id
         self.name = name
         self.topic = topic
         self.handles = Self.normalize(handles)
         self.createdAt = createdAt
         self.isPinned = isPinned
+        self.xListId = xListId
+        self.descriptionText = descriptionText
+        self.isPrivate = isPrivate
+        self.memberCount = memberCount
+        self.isOwnedByMe = isOwnedByMe
+        self.ownerHandle = ownerHandle
+        self.memberUserIds = memberUserIds
     }
 
     static func isValidHandle(_ h: String) -> Bool {
@@ -43,7 +61,7 @@ struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, topic, handles, createdAt, isPinned
+        case id, name, topic, handles, createdAt, isPinned, xListId, descriptionText, isPrivate, memberCount, isOwnedByMe, ownerHandle, memberUserIds
     }
 
     init(from decoder: Decoder) throws {
@@ -54,6 +72,13 @@ struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
         handles = Self.normalize(try container.decodeIfPresent([String].self, forKey: .handles) ?? [])
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? true
+        xListId = try container.decodeIfPresent(String.self, forKey: .xListId)
+        descriptionText = try container.decodeIfPresent(String.self, forKey: .descriptionText) ?? ""
+        isPrivate = try container.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? true
+        memberCount = try container.decodeIfPresent(Int.self, forKey: .memberCount) ?? 0
+        isOwnedByMe = try container.decodeIfPresent(Bool.self, forKey: .isOwnedByMe) ?? true
+        ownerHandle = try container.decodeIfPresent(String.self, forKey: .ownerHandle) ?? ""
+        memberUserIds = try container.decodeIfPresent([String: String].self, forKey: .memberUserIds) ?? [:]
     }
 
     func encode(to encoder: Encoder) throws {
@@ -64,6 +89,13 @@ struct TopicFollowList: Identifiable, Codable, Hashable, Sendable {
         try container.encode(handles, forKey: .handles)
         try container.encode(createdAt, forKey: .createdAt)
         try container.encode(isPinned, forKey: .isPinned)
+        try container.encodeIfPresent(xListId, forKey: .xListId)
+        try container.encode(descriptionText, forKey: .descriptionText)
+        try container.encode(isPrivate, forKey: .isPrivate)
+        try container.encode(memberCount, forKey: .memberCount)
+        try container.encode(isOwnedByMe, forKey: .isOwnedByMe)
+        try container.encode(ownerHandle, forKey: .ownerHandle)
+        try container.encode(memberUserIds, forKey: .memberUserIds)
     }
 }
 
@@ -88,6 +120,8 @@ struct TopicSearchRequest: Equatable, Sendable {
     var isNativeFeed: Bool = false
     var listId: String? = nil
 }
+
+struct XListActionRequest: Equatable, Sendable { let id: String; let action: String; let payloadJSON: String }
 
 struct DiscoveredAccount: Identifiable, Hashable, Sendable {
     var id: String { handle }
@@ -158,8 +192,17 @@ final class TopicListsManager: ObservableObject {
     @Published var isLoadingNativeFeed: Bool = false
     @Published var nativeFeedError: String?
     @Published var cachedFeedsByListID: [String: [NativeFeedTweet]] = [:]
+    @Published var pendingXListActions: [XListActionRequest] = []
+    @Published var isSyncingXLists: Bool = false
+    @Published var lastXListsSyncAt: Date? = nil
+    @Published var xListsStatus: String? = nil
+    @Published var xListsError: String? = nil
+    @Published var xHomeNeedsRefreshToken: Int = 0
+    @Published var loadingMembersListIDs: Set<String> = []
+    private var pushLocalListByRequestId: [String: String] = [:]
 
     var pinnedLists: [TopicFollowList] { lists.filter(\.isPinned) }
+    var localOnlyPinnedLists: [TopicFollowList] { lists.filter { $0.isPinned && !$0.isSyncedToX } }
 
     func setPinned(_ pinned: Bool, for id: String) {
         guard let index = lists.firstIndex(where: { $0.id == id }) else { return }
@@ -220,6 +263,7 @@ final class TopicListsManager: ObservableObject {
     }
 
     func liveFeedURL(for list: TopicFollowList) -> URL? {
+        if let url = list.xListURL { return url }
         let handles = Array(TopicFollowList.normalize(list.handles).prefix(15))
         guard !handles.isEmpty else { return nil }
         let query = "(" + handles.map { "from:\($0)" }.joined(separator: " OR ") + ")"
@@ -522,6 +566,168 @@ final class TopicListsManager: ObservableObject {
         if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000).replacingOccurrences(of: ".0", with: "") }
         if n >= 1_000 { return String(format: "%.1fK", Double(n) / 1_000).replacingOccurrences(of: ".0", with: "") }
         return "\(n)"
+    }
+
+    // MARK: - X Lists
+
+    private func enqueueXListAction(_ action: String, payload: [String: Any]) -> XListActionRequest {
+        let json = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let req = XListActionRequest(id: UUID().uuidString, action: action, payloadJSON: json)
+        pendingXListActions.append(req)
+        return req
+    }
+    func consumePendingXListAction(id: String) { pendingXListActions.removeAll { $0.id == id } }
+    func syncFromX() { guard !isSyncingXLists else { return }; isSyncingXLists = true; xListsError = nil; _ = enqueueXListAction("fetchLists", payload: [:]) }
+    func loadMembersFromX(for list: TopicFollowList) { guard let xid = list.xListId, !xid.isEmpty else { return }; loadingMembersListIDs.insert(list.id); _ = enqueueXListAction("fetchMembers", payload: ["listId": xid]) }
+    func loadTimelineFromX(for list: TopicFollowList) {
+        guard let xid = list.xListId, !xid.isEmpty else { loadNativeFeed(for: list); return }
+        isLoadingNativeFeed = true; nativeFeedError = nil; lastNativeFeedListId = list.id
+        _ = enqueueXListAction("fetchTimeline", payload: ["listId": xid, "count": 30])
+    }
+    func createListOnX(name: String, topic: String = "", description: String = "", handles: [String] = [], isPrivate: Bool = true, pin: Bool = true) {
+        isSyncingXLists = true; xListsError = nil
+        _ = enqueueXListAction("createList", payload: ["name": name, "description": description.isEmpty ? topic : description, "isPrivate": isPrivate, "handles": TopicFollowList.normalize(handles), "pin": pin])
+    }
+    func pushLocalListToX(_ list: TopicFollowList) {
+        let req = enqueueXListAction("createList", payload: ["name": list.name, "description": list.descriptionText.isEmpty ? list.topic : list.descriptionText, "isPrivate": list.isPrivate, "handles": TopicFollowList.normalize(list.handles), "pin": list.isPinned])
+        pushLocalListByRequestId[req.id] = list.id
+    }
+    @discardableResult func addHandleOnX(_ handle: String, to listId: String) -> Bool {
+        guard addHandle(handle, to: listId) else { return false }
+        if let list = lists.first(where: { $0.id == listId }), let xid = list.xListId, !xid.isEmpty {
+            _ = enqueueXListAction("addMember", payload: ["listId": xid, "handle": TopicFollowList.normalize(handle)])
+        }
+        return true
+    }
+    func removeHandleOnX(_ handle: String, from listId: String) {
+        guard let list = lists.first(where: { $0.id == listId }) else { return }
+        let normalized = TopicFollowList.normalize(handle)
+        let userId = list.memberUserIds[normalized]
+        removeHandle(handle, from: listId)
+        if let xid = list.xListId, !xid.isEmpty { _ = enqueueXListAction("removeMember", payload: ["listId": xid, "handle": normalized, "userId": userId ?? ""]) }
+    }
+    func setPinnedOnX(_ pinned: Bool, for listId: String) {
+        setPinned(pinned, for: listId)
+        if let list = lists.first(where: { $0.id == listId }), let xid = list.xListId, !xid.isEmpty { _ = enqueueXListAction("setPinned", payload: ["listId": xid, "pinned": pinned]) }
+    }
+    func deleteListOnX(id: String) {
+        if let list = lists.first(where: { $0.id == id }), let xid = list.xListId, !xid.isEmpty { _ = enqueueXListAction("deleteList", payload: ["listId": xid]) }
+        deleteList(id: id)
+    }
+    // Helpers for result parsing
+    private func str(_ d: [String: Any], _ keys: [String]) -> String? { for k in keys { if let v = d[k] as? String, !v.isEmpty { return v }; if let n = d[k] as? NSNumber { return n.stringValue } }; return nil }
+    private func boolVal(_ d: [String: Any], _ keys: [String], default def: Bool) -> Bool { for k in keys { if let b = d[k] as? Bool { return b }; if let n = d[k] as? NSNumber { return n.boolValue } }; return def }
+    private func intVal(_ d: [String: Any], _ keys: [String], default def: Int = 0) -> Int { for k in keys { if let i = d[k] as? Int { return i }; if let n = d[k] as? NSNumber { return n.intValue } }; return def }
+    private func applyXListDict(_ d: [String: Any], to list: inout TopicFollowList) {
+        if let n = str(d, ["name"]) { list.name = n }
+        if let desc = str(d, ["description", "descriptionText"]) { list.descriptionText = desc }
+        if let xid = str(d, ["xListId", "listId", "id"]) { list.xListId = xid }
+        list.memberCount = intVal(d, ["memberCount", "member_count"], default: list.memberCount)
+        list.isPrivate = boolVal(d, ["isPrivate", "is_private", "private"], default: list.isPrivate)
+        if d.keys.contains("isPinned") || d.keys.contains("pinned") { list.isPinned = boolVal(d, ["isPinned", "pinned"], default: list.isPinned) }
+        list.isOwnedByMe = boolVal(d, ["isOwnedByMe", "is_owned_by_me", "ownedByMe"], default: list.isOwnedByMe)
+        if let o = str(d, ["ownerHandle", "owner_handle", "owner"]) { list.ownerHandle = TopicFollowList.normalize(o) }
+    }
+    func handleXListActionResult(_ body: [String: Any]) {
+        let action = str(body, ["action", "type"]) ?? ""
+        let requestId = str(body, ["requestId", "id"]) ?? ""
+        let ok = body["ok"] as? Bool ?? true
+        if action == "fetchLists" || action == "createList" { isSyncingXLists = false }
+        if !ok {
+            xListsError = str(body, ["error"]) ?? "X Lists sync failed"
+            if action == "fetchMembers", let xid = str(body, ["listId", "xListId"]) { if let l = lists.first(where: { $0.xListId == xid }) { loadingMembersListIDs.remove(l.id) } }
+            if action == "fetchTimeline" { isLoadingNativeFeed = false }
+            return
+        }
+        switch action {
+        case "fetchLists":
+            guard let rawLists = body["lists"] as? [[String: Any]] else { lastXListsSyncAt = Date(); xListsStatus = "Synced 0 lists from X"; return }
+            var merged: [TopicFollowList] = []
+            var seenLocalIds = Set<String>()
+            for d in rawLists {
+                let xid = str(d, ["xListId", "listId", "id"])
+                let name = str(d, ["name"]) ?? ""
+                if let idx = lists.firstIndex(where: { xid != nil && $0.xListId == xid }) {
+                    var copy = lists[idx]; applyXListDict(d, to: &copy); merged.append(copy); seenLocalIds.insert(copy.id)
+                } else if xid == nil || !lists.contains(where: { $0.isSyncedToX }), let idx = lists.firstIndex(where: { $0.xListId == nil && $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                    var copy = lists[idx]; applyXListDict(d, to: &copy); merged.append(copy); seenLocalIds.insert(copy.id)
+                } else if let idx = lists.firstIndex(where: { $0.xListId == nil && $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                    var copy = lists[idx]; applyXListDict(d, to: &copy); merged.append(copy); seenLocalIds.insert(copy.id)
+                } else {
+                    var nl = TopicFollowList(name: name, topic: "", handles: [])
+                    applyXListDict(d, to: &nl); merged.append(nl)
+                }
+            }
+            // Keep remaining unsynced drafts at bottom
+            for l in lists where l.xListId == nil && !seenLocalIds.contains(l.id) { merged.append(l) }
+            lists = merged
+            lastXListsSyncAt = Date()
+            let xCount = rawLists.count
+            xListsStatus = "Synced \(xCount) list\(xCount == 1 ? "" : "s") from X"
+        case "fetchMembers":
+            guard let xid = str(body, ["listId", "xListId"]), let idx = lists.firstIndex(where: { $0.xListId == xid }) else {
+                loadingMembersListIDs.removeAll()
+                return
+            }
+            var handles: [String] = []; var ids: [String: String] = [:]
+            if let members = body["members"] as? [[String: Any]] {
+                for m in members { if let h = str(m, ["handle", "username"]) { let n = TopicFollowList.normalize(h); if TopicFollowList.isValidHandle(n) { handles.append(n); if let uid = str(m, ["userId", "rest_id", "id", "user_id"]) { ids[n] = uid } } } }
+            } else if let hs = body["handles"] as? [String] { handles = hs }
+            else if let members = body["members"] as? [String] { handles = members }
+            if let dict = body["memberUserIds"] as? [String: String] { ids.merge(dict) { _, new in new } }
+            let normalized = TopicFollowList.normalize(handles)
+            lists[idx].handles = normalized
+            lists[idx].memberUserIds = ids
+            if !normalized.isEmpty { lists[idx].memberCount = normalized.count }
+            loadingMembersListIDs.remove(lists[idx].id)
+        case "fetchTimeline":
+            guard let xid = str(body, ["listId", "xListId"]), let idx = lists.firstIndex(where: { $0.xListId == xid }) else { isLoadingNativeFeed = false; return }
+            let tweets = decodeArray(SearchTweetPayload.self, from: body["tweets"]).compactMap { Self.nativeTweet(from: $0) }
+            cachedFeedsByListID[lists[idx].id] = tweets; nativeFeedTweets = tweets; lastNativeFeedListId = lists[idx].id; isLoadingNativeFeed = false
+        case "createList":
+            var d = body["list"] as? [String: Any] ?? [:]
+            if d.isEmpty { d = body }
+            var added: [String] = []; if let a = d["addedHandles"] as? [String] { added = a }; if let a = body["addedHandles"] as? [String] { added = a }
+            var newIds: [String: String] = [:]
+            if let m = d["memberUserIds"] as? [String: String] { newIds = m }
+            if let m = body["memberUserIds"] as? [String: String] { newIds.merge(m) { _, n in n } }
+            let name = str(d, ["name"]) ?? str(body, ["name"]) ?? ""
+            if let localId = requestId.isEmpty ? nil : pushLocalListByRequestId[requestId], let idx = lists.firstIndex(where: { $0.id == localId }) {
+                var copy = lists[idx]; applyXListDict(d, to: &copy)
+                if !added.isEmpty { copy.handles = TopicFollowList.normalize(copy.handles + added) }
+                copy.memberUserIds.merge(newIds) { _, n in n }
+                if copy.memberCount == 0 { copy.memberCount = copy.handles.count }
+                lists[idx] = copy
+                pushLocalListByRequestId.removeValue(forKey: requestId)
+            } else if let xid = str(d, ["xListId", "listId", "id"]), let idx = lists.firstIndex(where: { $0.xListId == xid }) {
+                var copy = lists[idx]; applyXListDict(d, to: &copy); if !added.isEmpty { copy.handles = TopicFollowList.normalize(copy.handles + added) }; copy.memberUserIds.merge(newIds) { _, n in n }; lists[idx] = copy
+            } else if let idx = lists.firstIndex(where: { $0.xListId == nil && $0.name.caseInsensitiveCompare(name) == .orderedSame && !name.isEmpty }) {
+                var copy = lists[idx]; applyXListDict(d, to: &copy); if !added.isEmpty { copy.handles = TopicFollowList.normalize(copy.handles + added) }; copy.memberUserIds.merge(newIds) { _, n in n }; lists[idx] = copy
+            } else {
+                var nl = TopicFollowList(name: name, topic: str(d, ["description", "descriptionText"]) ?? "", handles: added)
+                applyXListDict(d, to: &nl); nl.memberUserIds = newIds; if nl.memberCount == 0 { nl.memberCount = nl.handles.count }; lists.append(nl)
+            }
+            xListsStatus = "Created \"\(name)\" on X"
+            let pinned = boolVal(d, ["isPinned", "pinned"], default: boolVal(body, ["pin"], default: false))
+            if pinned { xHomeNeedsRefreshToken += 1 }
+        case "addMember":
+            guard let xid = str(body, ["listId", "xListId"]), let idx = lists.firstIndex(where: { $0.xListId == xid }), let h = str(body, ["handle"]) else { return }
+            let n = TopicFollowList.normalize(h)
+            if let uid = str(body, ["userId", "rest_id", "id"]) { lists[idx].memberUserIds[n] = uid }
+            lists[idx].memberCount = max(lists[idx].memberCount, lists[idx].handles.count)
+            xListsStatus = "Added @\(n) on X"
+        case "removeMember":
+            guard let xid = str(body, ["listId", "xListId"]), let idx = lists.firstIndex(where: { $0.xListId == xid }), let h = str(body, ["handle"]) else { return }
+            let n = TopicFollowList.normalize(h); lists[idx].memberUserIds.removeValue(forKey: n); lists[idx].memberCount = max(0, lists[idx].handles.count)
+            xListsStatus = "Removed @\(n) from X list"
+        case "setPinned":
+            guard let xid = str(body, ["listId", "xListId"]), let idx = lists.firstIndex(where: { $0.xListId == xid }) else { return }
+            let p = boolVal(body, ["pinned", "isPinned"], default: false); lists[idx].isPinned = p
+            xListsStatus = p ? "Pinned to X timelines" : "Unpinned from X timelines"; xHomeNeedsRefreshToken += 1
+        case "deleteList":
+            xListsStatus = "Deleted list from X"; xHomeNeedsRefreshToken += 1
+        default: break
+        }
     }
 
     // MARK: - CRUD

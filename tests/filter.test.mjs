@@ -1404,3 +1404,148 @@ test("updating pinnedLists removes unpinned tabs and non-/home routes remove inj
   sb.__xgateUpdateConfig({ pinnedLists: [{ id: "list-2", name: "GPU" }] });
   assert.equal(pinnedBtns(tablist).length, 1);
 });
+
+// ---- X Lists (2026 native GraphQL) ----
+const ATB = (s) => Buffer.from(s, "base64").toString("binary");
+function xlistSandbox(mock, cookie = "ct0=ct0val; other=1") {
+  const msgs = [];
+  const sb = loadInSandbox({ fetch: mock, atob: ATB, document: { cookie, addEventListener() {} }, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  return { sb, msgs };
+}
+function jsonRes(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }); }
+function xlistMock(handler) {
+  const calls = [];
+  const mock = async (url, init) => {
+    const u = String(url); const op = u.split("/").pop().split("?")[0];
+    let vars = null;
+    if (init && init.body) vars = JSON.parse(init.body).variables;
+    else if (u.includes("?variables=")) vars = JSON.parse(new URL(u).searchParams.get("variables"));
+    calls.push({ op, url: u, init, vars });
+    return handler(op, vars, init, calls);
+  };
+  return { mock, calls };
+}
+const mgmtPayload = () => ({ data: { viewer_v2: { list_management_timeline: { timeline: { instructions: [{ entries: [
+  { entry_id: "list-to-follow-1", content: { __typename: "TimelineTimelineModule", items: [{ item: { itemContent: { list: { rest_id: "999", name: "Suggested", member_count: 1 } } } }] } },
+  { entry_id: "module-owned-1", content: { __typename: "TimelineTimelineModule", items: [
+    { item: { itemContent: { list: { rest_id: "111", name: "Tech", description: "tech list", member_count: 42, accessibility: "Private", following: true, owner_results: { result: { core: { screen_name: "me" } } } } } } },
+    { itemContent: { list: { rest_id: "222", name: "Public", description: "", member_count: 3, accessibility: "Public", is_owned: true, owner_results: { result: { legacy: { screen_name: "me" } } } } } },
+  ] } },
+  { entry_id: "tweet-1", client_event_info: { component: "suggest_list_to_follow" }, content: { itemContent: { list: { rest_id: "998", name: "AlsoSuggested" } } } },
+  { entry_id: "list-333-standalone", content: { __typename: "TimelineTwitterList", content: { list: { id: Buffer.from("List:444").toString("base64"), name: "Standalone", member_count: 7, accessibility: "Public", is_owned: false } } } },
+] }] } } } } });
+const pinnedPayload = () => ({ data: { pinned_timelines: { pinned_timelines: [
+  { list: { rest_id: "111", name: "Tech" } },
+  { list: { id: Buffer.from("List:333").toString("base64"), name: "PinnedOnly", description: "only pinned", member_count: 5, accessibility: "Private", is_owned: true } },
+] } } });
+
+test("fetchLists excludes suggest_list_to_follow, merges pinnedTimelinesQuery (incl. base64 id)", async () => {
+  const { mock, calls } = xlistMock((op) => op === "pinnedTimelinesQuery" ? jsonRes(pinnedPayload()) : jsonRes(mgmtPayload()));
+  const { sb, msgs } = xlistSandbox(mock);
+  assert.equal(typeof sb.__xgateXListAction, "function");
+  assert.equal(sb.__XGATE_TEST_EXPORT__.__xgateXListAction, sb.__xgateXListAction);
+  assert.equal(sb.__xgateTestHooks.__xgateXListAction, sb.__xgateXListAction);
+  const out = await sb.__xgateXListAction("r1", "fetchLists", {});
+  assert.equal(out.ok, true); assert.equal(out.action, "fetchLists");
+  assert.equal(JSON.stringify(out.lists.map((l) => l.xListId).sort()), JSON.stringify(["111", "222", "333", "444"]));
+  assert.ok(!out.lists.some((l) => l.xListId === "999" || l.xListId === "998"));
+  const tech = out.lists.find((l) => l.xListId === "111");
+  assert.equal(tech.isPinned, true); assert.equal(tech.isPrivate, true); assert.equal(tech.memberCount, 42); assert.equal(tech.ownerHandle, "me"); assert.equal(tech.isOwnedByMe, true);
+  const pinnedOnly = out.lists.find((l) => l.xListId === "333");
+  assert.equal(pinnedOnly.name, "PinnedOnly"); assert.equal(pinnedOnly.isPinned, true);
+  assert.ok(calls.find((c) => c.op === "listsManagementQuery").url.includes("/graphql/ziS1C8w4_vaO9EJ9rbOaqQ/listsManagementQuery"));
+  assert.equal(calls.find((c) => c.op === "listsManagementQuery").vars.count, 100);
+  assert.equal(msgs.find((m) => m.type === "xListsResult" && m.requestId === "r1").ok, true);
+});
+
+test("fetchMembers walks members_timeline user_results", async () => {
+  const payload = { data: { list_by_rest_id_v2: { members_timeline: { timeline: { instructions: [{ entries: [
+    { entry_id: "m-1", content: { itemContent: { user_results: { result: { rest_id: "10", core: { screen_name: "alice", name: "Alice" }, profile_bio: { description: "alice bio" }, relationship_counts: { followers: 12 } } } } } },
+    { entry_id: "m-2", content: { items: [{ itemContent: { user_results: { result: { id: Buffer.from("User:20").toString("base64"), legacy: { screen_name: "bob", name: "Bob", description: "bob bio", followers_count: 34 } } } } }] } },
+  ] }] } } } } };
+  const { mock, calls } = xlistMock(() => jsonRes(payload));
+  const { sb } = xlistSandbox(mock);
+  const out = await sb.__xgateXListAction("r2", "fetchMembers", { listId: "111" });
+  assert.equal(out.ok, true); assert.equal(out.listId, "111");
+  assert.equal(JSON.stringify(out.members), JSON.stringify([
+    { userId: "10", handle: "alice", displayName: "Alice", bio: "alice bio", followers: 12 },
+    { userId: "20", handle: "bob", displayName: "Bob", bio: "bob bio", followers: 34 },
+  ]));
+  assert.equal(calls[0].op, "listMembersQuery"); assert.equal(calls[0].vars.listId, "111");
+});
+
+test("fetchTimeline parses ListTimeline via parseSearchTimeline", async () => {
+  const payload = { data: { list_by_rest_id_v2: { tweets_timeline: { timeline: { instructions: [{ entries: [tweetEntry("tweet-77", { text: "list post", handle: "carol" })] }] } } } } };
+  const { mock, calls } = xlistMock(() => jsonRes(payload));
+  const { sb } = xlistSandbox(mock);
+  const out = await sb.__xgateXListAction("r3", "fetchTimeline", { listId: "111", count: 5 });
+  assert.equal(out.ok, true); assert.equal(out.listId, "111");
+  assert.equal(out.tweets.length, 1); assert.equal(out.tweets[0].id, "tweet-77");
+  assert.equal(calls[0].vars.count, 5);
+});
+
+test("createList resolves handles, adds members, pins", async () => {
+  const { mock, calls } = xlistMock((op, vars) => {
+    if (op === "ListCreate") return jsonRes({ data: { list_create_v2: { rest_id: "555" } } });
+    if (op === "UserByScreenName") return jsonRes({ data: { user: { result: { rest_id: vars.screenName === "alice" ? "10" : "20", core: { screen_name: vars.screenName, name: vars.screenName } } } } });
+    return jsonRes({});
+  });
+  const { sb } = xlistSandbox(mock);
+  const out = await sb.__xgateXListAction("r4", "createList", { name: "New", description: "d", handles: ["alice", "bob"] });
+  assert.equal(out.ok, true);
+  assert.equal(out.list.xListId, "555"); assert.equal(out.list.isPinned, true); assert.equal(out.list.isPrivate, true); assert.equal(out.list.isOwnedByMe, true); assert.equal(out.list.memberCount, 2);
+  assert.equal(JSON.stringify(out.addedHandles), JSON.stringify(["alice", "bob"])); assert.equal(JSON.stringify(out.memberUserIds), JSON.stringify({ alice: "10", bob: "20" })); assert.equal(JSON.stringify(out.failedHandles), "[]");
+  assert.equal(calls.find((c) => c.op === "ListMemberAdd").vars.listId, "555");
+  assert.ok(calls.some((c) => c.op === "pinListButtonPinMutation" && c.vars.listId === "555"));
+  const create = calls.find((c) => c.op === "ListCreate");
+  assert.equal(create.init.method, "POST"); assert.equal(JSON.parse(create.init.body).queryId, "OWxuU7zs8eJKJ-UGhHRL3Q");
+  assert.equal(create.init.headers["content-type"], "application/json");
+});
+
+test("addMember / removeMember / setPinned / deleteList use correct mutations", async () => {
+  const { mock, calls } = xlistMock((op) => op === "UserByScreenName" ? jsonRes({ data: { user: { result: { rest_id: "10", core: { screen_name: "alice" } } } } }) : jsonRes({}));
+  const { sb } = xlistSandbox(mock);
+  const add = await sb.__xgateXListAction("a1", "addMember", { listId: "111", handle: "alice" });
+  assert.deepEqual([add.listId, add.handle, add.userId], ["111", "alice", "10"]);
+  const rem = await sb.__xgateXListAction("a2", "removeMember", { listId: "111", userId: "99" });
+  assert.deepEqual([rem.listId, rem.userId], ["111", "99"]);
+  assert.ok(calls.some((c) => c.op === "setListMembershipRemoveMutation" && c.vars.userId === "99"));
+  const pin = await sb.__xgateXListAction("a3", "setPinned", { listId: "111", pinned: true });
+  const unpin = await sb.__xgateXListAction("a4", "setPinned", { listId: "111", pinned: false });
+  assert.equal(pin.pinned, true); assert.equal(unpin.pinned, false);
+  assert.ok(calls.some((c) => c.op === "pinListButtonPinMutation") && calls.some((c) => c.op === "pinListButtonUnpinMutation"));
+  const del = await sb.__xgateXListAction("a5", "deleteList", { listId: "111" });
+  assert.equal(del.listId, "111");
+  assert.ok(calls.some((c) => c.op === "listEditSlotDeleteMutation" && c.vars.listId === "111"));
+});
+
+test("422 self-healing fills missing variable and retries", async () => {
+  let n = 0;
+  const { mock, calls } = xlistMock(() => {
+    n++;
+    if (n === 1) return jsonRes({ errors: [{ path: ["variable", "__relay_internal__pv__xclientsfeaturesnewfeatureenabledrelayprovider"] }] }, 422);
+    return jsonRes({ data: { list_by_rest_id_v2: { members_timeline: { timeline: { instructions: [] } } } } });
+  });
+  const { sb } = xlistSandbox(mock);
+  const out = await sb.__xgateXListAction("h1", "fetchMembers", { listId: "111" });
+  assert.equal(out.ok, true); assert.equal(calls.length, 2);
+  assert.equal(calls[1].vars.__relay_internal__pv__xclientsfeaturesnewfeatureenabledrelayprovider, true);
+});
+
+test("missing ct0 posts sign-in error without fetching", async () => {
+  const { mock, calls } = xlistMock(() => jsonRes({}));
+  const { sb, msgs } = xlistSandbox(mock, "");
+  const out = await sb.__xgateXListAction("n1", "fetchLists", {});
+  assert.equal(out.ok, false); assert.equal(out.error, "Sign in to x.com to sync your X Lists.");
+  assert.equal(calls.length, 0);
+  assert.equal(msgs.find((m) => m.type === "xListsResult").ok, false);
+});
+
+test("syncPinnedTimelineTabs skips configured lists already present as native X tabs", () => {
+  const { sb, tablist } = makePinnedTablistHarness("/home");
+  const native = sb.document.createElement("button");
+  native.setAttribute("role", "tab"); native.textContent = " Tech ";
+  tablist.appendChild(native);
+  sb.__xgateUpdateConfig({ pinnedLists: [{ id: "list-1", name: "Tech" }, { id: "list-2", name: "GPU" }] });
+  assert.deepEqual(pinnedBtns(tablist).map((b) => b.getAttribute("data-xgate-pinned-tab")), ["list-2"]);
+});

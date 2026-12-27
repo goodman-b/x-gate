@@ -81,7 +81,7 @@ struct ContentView: View {
                          reloadTrigger: $reloadTrigger, hidePostID: $hidePostID, backTrigger: $backTrigger, homeTrigger: $homeTrigger, selectedPinnedListID: $selectedPinnedListID,
                          onActivePost: { activePost = $0 }, onSelectPinnedList: { id, height in selectedPinnedListID = id; pinnedTabBarHeight = height }, onQuickBlockPost: { activeSheet = .postAction($0) }, onCanGoBackChange: { canGoBack = $0 }) { url in activeSheet = .safari(url) }
                     .ignoresSafeArea(edges: .bottom)
-                if let activeList = topicLists.pinnedLists.first(where: { $0.id == selectedPinnedListID }) {
+                if let activeList = topicLists.localOnlyPinnedLists.first(where: { $0.id == selectedPinnedListID }) {
                     NativeListTimelineBody(list: activeList, topicLists: topicLists, videoDownloader: videoDownloader, topInset: 8) { url in
                         selectedPinnedListID = nil
                         navigateTarget = url
@@ -134,8 +134,8 @@ struct ContentView: View {
             fallbackShareTask?.cancel()
             fallbackShareTask = nil
         }
-        .onChange(of: topicLists.pinnedLists.map(\.id)) { _, _ in
-            if let selectedPinnedListID, !topicLists.pinnedLists.contains(where: { $0.id == selectedPinnedListID }) {
+        .onChange(of: topicLists.localOnlyPinnedLists.map(\.id)) { _, _ in
+            if let selectedPinnedListID, !topicLists.localOnlyPinnedLists.contains(where: { $0.id == selectedPinnedListID }) {
                 self.selectedPinnedListID = nil
             }
         }

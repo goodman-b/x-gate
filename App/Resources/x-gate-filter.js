@@ -1161,11 +1161,19 @@
       Array.prototype.forEach.call(tablist.querySelectorAll('[data-xgate-pinned-tab]') || [], function (btn) {
         if (btn && btn.getAttribute && !wanted[btn.getAttribute("data-xgate-pinned-tab")]) btn.remove();
       });
+      var nativeTabNames = {};
+      Array.prototype.forEach.call(tablist.querySelectorAll('[role="tab"]') || [], function (t) {
+        if (!t || !t.getAttribute || t.getAttribute("data-xgate-pinned-tab")) return;
+        var label = String(t.textContent || "").trim().toLowerCase();
+        if (!label && t.getAttribute) label = String(t.getAttribute("aria-label") || "").trim().toLowerCase();
+        if (label) nativeTabNames[label] = true;
+      });
       pinnedLists.forEach(function (item) {
         if (!item || item.id == null) return;
         var id = String(item.id), name = String(item.name || "");
         var existing = null;
         Array.prototype.forEach.call(tablist.querySelectorAll('[data-xgate-pinned-tab]') || [], function (b) { if (b && b.getAttribute && b.getAttribute("data-xgate-pinned-tab") === id) existing = b; });
+        if (nativeTabNames[String(name || "").trim().toLowerCase()]) { if (existing && existing.remove) existing.remove(); return; }
         var btn = existing;
         if (!btn) {
           btn = document.createElement("button");
@@ -1405,7 +1413,216 @@
     }
   };
   api.__xgateSearchTopic = window.__xgateSearchTopic;
-  try { window.__xgateTestHooks = { parseSearchTimeline: parseSearchTimeline, parseUser: parseUser, unwrapTweetResult: unwrapTweetResult, processTweetVideoMedia: processTweetVideoMedia, videoMediaMap: videoMediaMap, PUBLIC_WEB_BEARER: PUBLIC_WEB_BEARER, syncActivePost: syncActivePost }; } catch (_) {}
+  /* ---------- X Lists (2026 native GraphQL client) ---------- */
+  var XLIST_RELAY_PV = {
+    __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true,
+    __relay_internal__pv__xclientsfeaturesappviewercansendmoneyrelayprovider: false,
+    __relay_internal__pv__xclientsfeaturestweetcomponentssupplementaryframeenabledrelayprovider: true,
+    __relay_internal__pv__xclientsfeaturestweetliveeventpostcontextliveeventpostcontextenabledrelayprovider: true,
+    __relay_internal__pv__xclientsfeaturestweetcomponentspostctapostctafetchenabledrelayprovider: true,
+    __relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider: true,
+    __relay_internal__pv__replydownvoteenabledrelayprovider: true,
+    __relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider: false,
+    __relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider: true,
+    __relay_internal__pv__brandpartnerlabelenabledrelayprovider: true,
+    __relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider: false,
+    __relay_internal__pv__xclientsfeaturestweetcomponentsmediavideochaptersfetchenabledrelayprovider: true,
+    __relay_internal__pv__brandpartnertaggingenabledrelayprovider: true,
+    __relay_internal__pv__timelineuserbioautotranslationrelayprovider: false
+  };
+  function decodeRestId(node) {
+    if (!isObj(node)) return "";
+    var direct = String(node.rest_id || node.id_str || "");
+    if (direct) return direct;
+    if (typeof node.id === "string" && node.id) {
+      try { var decoded = atob(node.id); var m = /:(\d+)$/.exec(decoded); if (m) return m[1]; } catch (_) {}
+    }
+    return "";
+  }
+  function readCt0() { try { var m = /(?:^|;\s*)ct0=([^;]*)/.exec(document.cookie || ""); if (m) return decodeURIComponent(m[1]); } catch (_) {} return ""; }
+  async function xListGraphQL(qid, op, baseVars, isPost, includeRelayPv) {
+    var ct0 = readCt0();
+    var vars = {};
+    if (includeRelayPv) Object.keys(XLIST_RELAY_PV).forEach(function (k) { vars[k] = XLIST_RELAY_PV[k]; });
+    Object.keys(baseVars || {}).forEach(function (k) { vars[k] = baseVars[k]; });
+    var doFetch = (typeof origFetch === "function") ? origFetch : window.fetch.bind(window);
+    var headers = { "authorization": "Bearer " + PUBLIC_WEB_BEARER, "x-csrf-token": ct0, "x-twitter-active-user": "yes", "x-twitter-auth-type": "OAuth2Session" };
+    for (var attempt = 0; attempt <= 8; attempt++) {
+      var url = "https://api.x.com/graphql/" + qid + "/" + op;
+      var init = { method: isPost ? "POST" : "GET", credentials: "include", headers: Object.assign({}, headers) };
+      if (isPost) { init.headers["content-type"] = "application/json"; init.body = JSON.stringify({ queryId: qid, variables: vars }); }
+      else url += "?variables=" + encodeURIComponent(JSON.stringify(vars));
+      searchBypassDepth++;
+      var res;
+      try { res = await doFetch(url, init); } finally { searchBypassDepth--; }
+      var json = null;
+      try { json = await res.json(); } catch (_) { try { json = JSON.parse(await res.text()); } catch (_) { json = null; } }
+      if (res.status === 422 && isObj(json) && Array.isArray(json.errors)) {
+        var filled = false;
+        json.errors.forEach(function (e) {
+          if (isObj(e) && Array.isArray(e.path) && e.path[0] === "variable" && e.path[1] && vars[e.path[1]] === undefined) {
+            vars[e.path[1]] = /loggedin|enabled|identity/i.test(String(e.path[1])) ? true : false; filled = true;
+          }
+        });
+        if (filled && attempt < 8) continue;
+      }
+      if (!res.ok) throw new Error("HTTP " + res.status + (isObj(json) && json.errors ? ": " + JSON.stringify(json.errors).slice(0, 200) : ""));
+      return json;
+    }
+    throw new Error("HTTP 422: variable retry exhausted");
+  }
+  function normalizeXList(l, pinnedSet) {
+    if (!isObj(l)) return null;
+    var id = decodeRestId(l); if (!id) return null;
+    var owner = null;
+    if (isObj(l.owner_results) && isObj(l.owner_results.result)) {
+      var r = l.owner_results.result;
+      owner = String((isObj(r.core) && r.core.screen_name) || (isObj(r.legacy) && r.legacy.screen_name) || "");
+    }
+    return {
+      xListId: id, name: String(l.name || ""), description: String(l.description || ""),
+      memberCount: Number(l.member_count || 0),
+      isPrivate: String(l.accessibility || l.mode || "").toLowerCase() === "private",
+      isPinned: !!(pinnedSet && pinnedSet.has(id)) || !!l.is_pinned,
+      isOwnedByMe: l.is_owned !== undefined ? !!l.is_owned : (l.accessibility === "Private" || !!l.following),
+      ownerHandle: owner || ""
+    };
+  }
+  function collectXListFromPaths(node, byId, pinnedSet) {
+    if (!isObj(node)) return;
+    var candidates = [];
+    if (isObj(node.itemContent) && isObj(node.itemContent.list)) candidates.push(node.itemContent.list);
+    if (isObj(node.item) && isObj(node.item.itemContent) && isObj(node.item.itemContent.list)) candidates.push(node.item.itemContent.list);
+    if (isObj(node.item) && isObj(node.item.itemContent) && isObj(node.item.itemContent.list)) candidates.push(node.item.itemContent.list);
+    if (isObj(node.content) && isObj(node.content.list)) candidates.push(node.content.list);
+    if (isObj(node.content) && isObj(node.content.content) && isObj(node.content.content.list)) candidates.push(node.content.content.list);
+    if (isObj(node.content) && isObj(node.content.itemContent) && isObj(node.content.itemContent.list)) candidates.push(node.content.itemContent.list);
+    if (isObj(node.list) && (node.list.rest_id || node.list.id_str || node.list.id)) candidates.push(node.list);
+    candidates.forEach(function (l) { var n = normalizeXList(l, pinnedSet); if (n && !byId.has(n.xListId)) byId.set(n.xListId, n); });
+  }
+  function timelineEntries(data, pathFn) {
+    try { var node = pathFn(data); if (isObj(node) && Array.isArray(node.instructions)) {
+      var out = [];
+      node.instructions.forEach(function (ins) { if (isObj(ins) && Array.isArray(ins.entries)) out = out.concat(ins.entries); });
+      return out;
+    } } catch (_) {}
+    return [];
+  }
+  async function xListFetchLists(payload) {
+    var results = await Promise.all([
+      xListGraphQL("ziS1C8w4_vaO9EJ9rbOaqQ", "listsManagementQuery", { count: 100, cursor: null }, false, true),
+      xListGraphQL("YCiPgPDyolyRAdJwt5roIA", "pinnedTimelinesQuery", {}, false, false)
+    ]);
+    var mgmt = results[0], pinnedJson = results[1];
+    var pinnedSet = new Set(), pinnedRaw = [];
+    try {
+      var pts = pinnedJson && pinnedJson.data && pinnedJson.data.pinned_timelines && pinnedJson.data.pinned_timelines.pinned_timelines;
+      (Array.isArray(pts) ? pts : []).forEach(function (item) {
+        var list = isObj(item) && isObj(item.list) ? item.list : (isObj(item) && (item.rest_id || item.id_str || item.id) ? item : null);
+        if (list) { var pid = decodeRestId(list); if (pid) pinnedSet.add(pid); pinnedRaw.push(list); }
+      });
+    } catch (_) {}
+    var byId = new Map();
+    timelineEntries(mgmt && mgmt.data, function (d) { return d.viewer_v2 && d.viewer_v2.list_management_timeline && d.viewer_v2.list_management_timeline.timeline; }).forEach(function (entry) {
+      if (!isObj(entry)) return;
+      var eid = String(entry.entry_id || entry.entryId || "");
+      if (eid.indexOf("list-to-follow") >= 0) return;
+      if (isObj(entry.client_event_info) && entry.client_event_info.component === "suggest_list_to_follow") return;
+      if (isObj(entry.content) && isObj(entry.content.client_event_info) && entry.content.client_event_info.component === "suggest_list_to_follow") return;
+      collectXListFromPaths(entry, byId, pinnedSet);
+      if (isObj(entry.content) && Array.isArray(entry.content.items)) entry.content.items.forEach(function (it) { collectXListFromPaths(it, byId, pinnedSet); });
+      if (isObj(entry.content) && Array.isArray(entry.content.moduleItems)) entry.content.moduleItems.forEach(function (it) { collectXListFromPaths(it, byId, pinnedSet); });
+    });
+    pinnedRaw.forEach(function (l) { var n = normalizeXList(l, pinnedSet); if (n && !byId.has(n.xListId)) byId.set(n.xListId, n); });
+    return { lists: Array.from(byId.values()) };
+  }
+  async function xListFetchMembers(payload) {
+    var listId = String((payload && (payload.listId || payload.id)) || "");
+    var json = await xListGraphQL("_UCHq470VdjJIqYFf5IlSA", "listMembersQuery", { listId: listId, count: 100, cursor: null }, false, true);
+    var members = [], seen = {};
+    function addUserResult(ur) {
+      if (!isObj(ur)) return;
+      var pu = parseUser(ur); var uid = decodeRestId(ur);
+      if (!uid || seen[uid]) return; seen[uid] = true;
+      members.push({ userId: uid, handle: pu.handle, displayName: pu.name, bio: pu.bio, followers: pu.followers });
+    }
+    timelineEntries(json && json.data, function (d) { return d.list_by_rest_id_v2 && d.list_by_rest_id_v2.members_timeline && d.list_by_rest_id_v2.members_timeline.timeline; }).forEach(function (entry) {
+      if (!isObj(entry) || !isObj(entry.content)) return;
+      if (isObj(entry.content.itemContent) && isObj(entry.content.itemContent.user_results)) addUserResult(entry.content.itemContent.user_results.result);
+      if (Array.isArray(entry.content.items)) entry.content.items.forEach(function (it) {
+        var ur = null;
+        if (isObj(it) && isObj(it.itemContent) && isObj(it.itemContent.user_results)) ur = it.itemContent.user_results.result;
+        else if (isObj(it) && isObj(it.item) && isObj(it.item.itemContent) && isObj(it.item.itemContent.user_results)) ur = it.item.itemContent.user_results.result;
+        else if (isObj(it) && isObj(it.content) && isObj(it.content.user_results)) ur = it.content.user_results.result;
+        if (ur) addUserResult(ur);
+      });
+    });
+    return { listId: listId, members: members };
+  }
+  async function xListFetchTimeline(payload) {
+    var listId = String((payload && (payload.listId || payload.id)) || "");
+    var json = await xListGraphQL("wC7L2s42l-PkfMkztYhJNQ", "ListTimeline", { listId: listId, count: (payload && payload.count) || 30, cursor: null }, false, true);
+    var parsed = parseSearchTimeline(json);
+    return { listId: listId, tweets: parsed.tweets };
+  }
+  async function xListResolveUser(handle) {
+    var clean = String(handle || "").replace(/^@+/, "");
+    var json = await xListGraphQL("gFItwaarqCVk6mXBeVywRA", "UserByScreenName", { screenName: clean, withIdentity: true, __relay_internal__pv__xclientsfeaturesappviewercansendmoneyrelayprovider: false, __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true }, false, false);
+    var user = null;
+    try {
+      var d = json && json.data;
+      if (isObj(d) && isObj(d.user) && isObj(d.user.result)) user = d.user.result;
+      else if (isObj(d) && isObj(d.user_by_screen_name) && isObj(d.user_by_screen_name.result)) user = d.user_by_screen_name.result;
+      else user = findUserResult(d, 0);
+    } catch (_) {}
+    if (!user) throw new Error("User not found: " + clean);
+    return { userId: decodeRestId(user), handle: parseUser(user).handle || clean };
+  }
+  async function xListCreate(payload) {
+    payload = payload || {};
+    var isPrivate = payload.isPrivate !== false;
+    var json = await xListGraphQL("OWxuU7zs8eJKJ-UGhHRL3Q", "ListCreate", { name: String(payload.name || ""), description: payload.description || "", isPrivate: isPrivate, __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true }, true, false);
+    var xListId = decodeRestId(json && json.data && json.data.list_create_v2);
+    if (!xListId) throw new Error("ListCreate did not return a list id");
+    var addedHandles = [], memberUserIds = {}, failedHandles = [];
+    for (var i = 0; i < Math.min(25, (Array.isArray(payload.handles) ? payload.handles : []).length); i++) {
+      var h = String(payload.handles[i]).replace(/^@+/, "");
+      try { var u = await xListResolveUser(h); await xListGraphQL("1ImNJfOJfeJO38c5zFAHAw", "ListMemberAdd", { listId: xListId, userId: u.userId }, true, false); addedHandles.push(u.handle || h); memberUserIds[u.handle || h] = u.userId; }
+      catch (_) { failedHandles.push(h); }
+    }
+    var pinOk = false;
+    if (payload.pin !== false) { try { await xListGraphQL("C8H6oUXz3bjA2u_zDgD6xw", "pinListButtonPinMutation", { listId: xListId }, true, false); pinOk = true; } catch (_) { pinOk = false; } }
+    return { list: { xListId: xListId, name: String(payload.name || ""), description: payload.description || "", memberCount: addedHandles.length, isPrivate: isPrivate, isPinned: pinOk, isOwnedByMe: true, ownerHandle: "" }, addedHandles: addedHandles, memberUserIds: memberUserIds, failedHandles: failedHandles };
+  }
+  window.__xgateXListAction = async function (requestId, action, payload) {
+    payload = payload || {};
+    function postResult(msg) {
+      try { postMessage(msg); } catch (_) {}
+      try { if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.xgate && window.webkit.messageHandlers.xgate !== window.webkit.messageHandlers.xGate) window.webkit.messageHandlers.xgate.postMessage(msg); } catch (_) {}
+      return msg;
+    }
+    if (!readCt0()) return postResult({ type: "xListsResult", requestId: requestId, action: action, ok: false, error: "Sign in to x.com to sync your X Lists." });
+    try {
+      var result;
+      switch (action) {
+        case "fetchLists": result = await xListFetchLists(payload); break;
+        case "fetchMembers": result = await xListFetchMembers(payload); break;
+        case "fetchTimeline": result = await xListFetchTimeline(payload); break;
+        case "createList": result = await xListCreate(payload); break;
+        case "addMember": { var u1 = await xListResolveUser(payload.handle); await xListGraphQL("1ImNJfOJfeJO38c5zFAHAw", "ListMemberAdd", { listId: String(payload.listId || payload.id || ""), userId: u1.userId }, true, false); result = { listId: String(payload.listId || payload.id || ""), handle: u1.handle, userId: u1.userId }; break; }
+        case "removeMember": { var uid2 = payload.userId ? String(payload.userId) : (await xListResolveUser(payload.handle)).userId; var h2 = payload.handle ? String(payload.handle).replace(/^@+/, "") : ""; await xListGraphQL("yI4F-0PJwTaQ6tTZp4_Ihg", "setListMembershipRemoveMutation", { listId: String(payload.listId || payload.id || ""), userId: uid2 }, true, false); result = { listId: String(payload.listId || payload.id || ""), handle: h2, userId: uid2 }; break; }
+        case "setPinned": await xListGraphQL(payload.pinned ? "C8H6oUXz3bjA2u_zDgD6xw" : "s8Q_YDEJdR4D7sMY1aOerQ", payload.pinned ? "pinListButtonPinMutation" : "pinListButtonUnpinMutation", { listId: String(payload.listId || payload.id || "") }, true, false); result = { listId: String(payload.listId || payload.id || ""), pinned: !!payload.pinned }; break;
+        case "deleteList": await xListGraphQL("CdfhyBdG2b-1JPKML79ziw", "listEditSlotDeleteMutation", { listId: String(payload.listId || payload.id || "") }, true, false); result = { listId: String(payload.listId || payload.id || "") }; break;
+        default: throw new Error("Unknown X Lists action: " + action);
+      }
+      return postResult(Object.assign({ type: "xListsResult", requestId: requestId, action: action, ok: true }, result));
+    } catch (err) {
+      if (searchBypassDepth > 0) searchBypassDepth--;
+      return postResult({ type: "xListsResult", requestId: requestId, action: action, ok: false, error: String(err && err.message ? err.message : err) });
+    }
+  };
+  api.__xgateXListAction = window.__xgateXListAction;
+  try { window.__xgateTestHooks = { parseSearchTimeline: parseSearchTimeline, parseUser: parseUser, unwrapTweetResult: unwrapTweetResult, processTweetVideoMedia: processTweetVideoMedia, videoMediaMap: videoMediaMap, PUBLIC_WEB_BEARER: PUBLIC_WEB_BEARER, syncActivePost: syncActivePost, __xgateXListAction: window.__xgateXListAction }; } catch (_) {}
   if (typeof window.XMLHttpRequest === "function" && window.XMLHttpRequest.prototype && !window.XMLHttpRequest.prototype.__xgatePatched) {
     var XHR = window.XMLHttpRequest;
     var cache = typeof WeakMap !== "undefined" ? new WeakMap() : null;

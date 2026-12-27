@@ -44,10 +44,11 @@ The `Auto` chain falls through in order, using the first engine that can answer:
 - Tap the in-feed **`↓`** button on any video post to save the highest available MP4 to Photos (or the Share Sheet if Photos access is denied) — one tap, no browser, no watermark.
 - `Save Video` is also inside the `PostActionSheet` (via the `⊘` button) for posts where the in-feed button isn't handy.
 
-### Pinned Topic Follow Lists & Timeline Hygiene (`v2.10`)
+### Native X Lists Sync, Creation & Timeline Hygiene (`v2.11`)
 
-- **Discover** high-signal accounts by topic directly from live X search, save them as a Follow List, and **pin them right into X's native top `[ For you | Following | … ]` tab bar** for instant 1-tap switching to clean, ad-free chronological timelines.
-- **Prune (`Lists → Prune`)** audits your existing `Following`, `For you`, and Follow Lists using on-device telemetry & heuristics — surfacing noisy/slop accounts with 1-tap **Mute**, **Unfollow**, **Prune from List**, **VIP**, or promote clean accounts into a list.
+- **Real X Lists on your X account** — xtrmntr pulls your existing owned & pinned X Lists directly from X, lets you add/remove members, pin/unpin them natively to X's `[ For you | Following | … ]` timelines, or delete them.
+- **Discover → Create X List & Pin** — search live X by topic and turn high-signal accounts straight into a real private X List on your X account, pinned into X's native timelines in one tap.
+- **Prune (`Lists → Prune`)** audits your existing `Home / Following` feed **or any individual X List** using on-device telemetry & heuristics — surfacing noisy accounts with 1-tap **Mute**, **Unfollow**, **Prune** (removes directly from the real X List on X), **VIP**, or **+ Add to X List**.
 
 ### Floating Island Primary Navigation (`v2.10`)
 

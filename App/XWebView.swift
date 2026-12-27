@@ -54,7 +54,7 @@ struct XWebView: UIViewRepresentable {
 
     func currentConfigJSON() -> String {
         let extra = listsManager.aggregatedJSRules()
-        return settings.jsConfigJSON(extraBlockedURLs: extra.blockedURLs, extraCosmeticCSS: extra.cosmeticCSS, extraMutedHandles: extra.mutedHandles, extraMutedKeywords: extra.mutedKeywords, pinnedLists: topicLists.pinnedLists.map { ["id": $0.id, "name": $0.name] })
+        return settings.jsConfigJSON(extraBlockedURLs: extra.blockedURLs, extraCosmeticCSS: extra.cosmeticCSS, extraMutedHandles: extra.mutedHandles, extraMutedKeywords: extra.mutedKeywords, pinnedLists: topicLists.localOnlyPinnedLists.map { ["id": $0.id, "name": $0.name] })
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -99,6 +99,7 @@ struct XWebView: UIViewRepresentable {
         context.coordinator.lastBackTrigger = backTrigger
         context.coordinator.lastHomeTrigger = homeTrigger
         context.coordinator.lastReload = reloadTrigger
+        context.coordinator.lastXHomeRefreshToken = topicLists.xHomeNeedsRefreshToken
         if let homeURL = URL(string: "https://x.com/home") {
             webView.load(URLRequest(url: homeURL))
         }
@@ -160,7 +161,7 @@ struct XWebView: UIViewRepresentable {
             let js = "window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));"
             webView.evaluateJavaScript(js) { _, _ in }
         }
-        let pinnedKey = topicLists.pinnedLists.map { "\($0.id):\($0.name)" }.joined(separator: ",")
+        let pinnedKey = topicLists.localOnlyPinnedLists.map { "\($0.id):\($0.name)" }.joined(separator: ",")
         if context.coordinator.lastPinnedListsKey != pinnedKey {
             context.coordinator.lastPinnedListsKey = pinnedKey
             webView.evaluateJavaScript("window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));") { _, _ in }
@@ -172,6 +173,39 @@ struct XWebView: UIViewRepresentable {
                 literal = s
             } else { literal = "null" }
             webView.evaluateJavaScript("window.__xgateSetActivePinnedList && window.__xgateSetActivePinnedList(\(literal));") { _, _ in }
+        }
+        if context.coordinator.lastXHomeRefreshToken != topicLists.xHomeNeedsRefreshToken {
+            context.coordinator.lastXHomeRefreshToken = topicLists.xHomeNeedsRefreshToken
+            if let path = webView.url?.path, path == "/home" || path == "/" { webView.reload() }
+        }
+        for req in topicLists.pendingXListActions {
+            guard !context.coordinator.dispatchedXListActionIDs.contains(req.id) else { continue }
+            guard let idData = try? JSONEncoder().encode(req.id), let idJSON = String(data: idData, encoding: .utf8),
+                  let actionData = try? JSONEncoder().encode(req.action), let actionJSON = String(data: actionData, encoding: .utf8) else { continue }
+            context.coordinator.dispatchedXListActionIDs.insert(req.id)
+            let js = "(typeof window.__xgateXListAction === \"function\") ? (window.__xgateXListAction(\(idJSON), \(actionJSON), \(req.payloadJSON)), true) : false"
+            webView.evaluateJavaScript(js) { result, error in
+                Task { @MainActor in
+                    if error == nil, (result as? Bool) == true {
+                        context.coordinator.topicLists.consumePendingXListAction(id: req.id)
+                    } else {
+                        try? await Task.sleep(for: .seconds(0.8))
+                        webView.evaluateJavaScript(js) { retryResult, retryError in
+                            Task { @MainActor in
+                                context.coordinator.topicLists.consumePendingXListAction(id: req.id)
+                                if retryError != nil || (retryResult as? Bool) != true {
+                                    context.coordinator.topicLists.handleXListActionResult([
+                                        "requestId": req.id,
+                                        "action": req.action,
+                                        "ok": false,
+                                        "error": "Open x.com home first to sync your X Lists."
+                                    ])
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         if let req = topicLists.pendingSearchRequest, context.coordinator.lastDispatchedSearchId != req.id {
             context.coordinator.lastDispatchedSearchId = req.id
@@ -214,6 +248,9 @@ struct XWebView: UIViewRepresentable {
         var urlObservation: NSKeyValueObservation?
         var lastNavigateTarget: URL?
         var lastDispatchedSearchId: String?
+        var lastXHomeRefreshToken: Int = 0
+        var didInitialXListSync: Bool = false
+        var dispatchedXListActionIDs: Set<String> = []
         var inFlightSearchId: String?
         init(settings: FilterSettings, telemetry: TelemetryStore, listsManager: FilterListsManager, topicLists: TopicListsManager, slopBrain: SlopBrain, videoDownloader: VideoDownloader, onExternalLink: @escaping (URL) -> Void,
              onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void, onCanGoBackChange: @escaping (Bool) -> Void, onSelectPinnedList: @escaping (String?, CGFloat) -> Void = { _, _ in }) {
@@ -448,6 +485,8 @@ struct XWebView: UIViewRepresentable {
                 onSelectPinnedList(listId, tabBarBottom)
             case "topicSearchResult":
                 Task { @MainActor in topicLists.handleSearchResult(body) }
+            case "xListsResult":
+                Task { @MainActor in topicLists.handleXListActionResult(body) }
             case "organicBatch":
                 guard let raw = body["tweets"] as? [[String: Any]],
                       let data = try? JSONSerialization.data(withJSONObject: raw),
@@ -489,10 +528,14 @@ struct XWebView: UIViewRepresentable {
             webView.scrollView.refreshControl?.endRefreshing()
             guard webView === self.webView else { return }
             let extra = listsManager.aggregatedJSRules()
-            let json = settings.jsConfigJSON(extraBlockedURLs: extra.blockedURLs, extraCosmeticCSS: extra.cosmeticCSS, extraMutedHandles: extra.mutedHandles, extraMutedKeywords: extra.mutedKeywords, pinnedLists: topicLists.pinnedLists.map { ["id": $0.id, "name": $0.name] })
+            let json = settings.jsConfigJSON(extraBlockedURLs: extra.blockedURLs, extraCosmeticCSS: extra.cosmeticCSS, extraMutedHandles: extra.mutedHandles, extraMutedKeywords: extra.mutedKeywords, pinnedLists: topicLists.localOnlyPinnedLists.map { ["id": $0.id, "name": $0.name] })
             lastConfigJSON = json
             lastPushedRevision = listsManager.rulesRevision
             webView.evaluateJavaScript("window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));") { _, _ in }
+            if !didInitialXListSync, let path = webView.url?.path, path == "/home" || path == "/" {
+                didInitialXListSync = true
+                topicLists.syncFromX()
+            }
         }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             reportCanGoBack()
