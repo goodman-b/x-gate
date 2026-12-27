@@ -150,7 +150,7 @@ struct ContentView: View {
                 .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
                 .animation(.snappy(duration: 0.2), value: activePost?.videoUrl)
                 .offset(capsuleOffset)
-                .gesture(
+                .simultaneousGesture(
                     DragGesture(minimumDistance: 12)
                         .onChanged { value in
                             let proposed = CGSize(

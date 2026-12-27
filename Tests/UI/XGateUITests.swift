@@ -31,25 +31,41 @@ final class XGateUITests: XCTestCase {
         return candidates[0].firstMatch
     }
 
+    // iOS 27 renders TabView as a vertical sidebar tab bar (regular width),
+    // so tabs are plain Buttons, not descendants of a TabBar element.
+    private func tabButton(_ app: XCUIApplication, title: String) -> XCUIElement {
+        if app.tabBars.buttons[title].exists { return app.tabBars.buttons[title] }
+        return app.buttons[title].firstMatch
+    }
+
+    private func waitForTab(_ app: XCUIApplication, title: String, timeout: TimeInterval = 10) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if tabButton(app, title: title).exists { return true }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        return tabButton(app, title: title).exists
+    }
+
     @discardableResult
     private func openControlPlane(_ app: XCUIApplication) -> Bool {
         for _ in 0..<3 {
             let identified = app.buttons["openControlPlane"]
             if identified.waitForExistence(timeout: 10) {
                 identified.tap()
-                if app.tabBars.buttons["Live"].waitForExistence(timeout: 5) { return true }
+                if waitForTab(app, title: "Live", timeout: 5) { return true }
             }
             let pill = pillButton(in: app)
             guard pill.waitForExistence(timeout: 10) else { continue }
             pill.tap()
-            if app.tabBars.buttons["Live"].waitForExistence(timeout: 5) { return true }
+            if waitForTab(app, title: "Live", timeout: 5) { return true }
         }
         return false
     }
 
     private func tapTab(_ app: XCUIApplication, title: String) {
-        let tab = app.tabBars.buttons[title]
-        XCTAssertTrue(waitFor(tab), "Tab not found: \(title)")
+        XCTAssertTrue(waitForTab(app, title: title), "Tab not found: \(title)")
+        let tab = tabButton(app, title: title)
         tab.tap()
         XCTAssertTrue(tab.isSelected || tab.exists, "Tab not selected: \(title)")
     }
@@ -83,16 +99,14 @@ final class XGateUITests: XCTestCase {
 
         let jevPreset = app.descendants(matching: .any)["judgePreset.jev_cloud"]
         let customPreset = app.descendants(matching: .any)["judgePreset.custom"]
-        if !jevPreset.waitForExistence(timeout: 2) {
-            let disclosureCandidates: [XCUIElement] = [
-                app.descendants(matching: .any)["advancedAI.disclosure"],
-                app.buttons["Advanced · External AI & APIs"],
-                app.staticTexts["Advanced · External AI & APIs"]
-            ]
-            for candidate in disclosureCandidates where candidate.waitForExistence(timeout: 3) {
-                candidate.tap()
-                break
-            }
+        for _ in 0..<3 where !jevPreset.exists {
+            let disclosure = app.buttons["advancedAI.disclosure"].firstMatch
+            guard disclosure.waitForExistence(timeout: 3) else { break }
+            // Bring header fully on-screen first: XCTest's tap scrolls after
+            // synthesizing the event, so an off-screen header never toggles.
+            app.scrollViews.firstMatch.swipeUp()
+            disclosure.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            _ = jevPreset.waitForExistence(timeout: 2)
         }
         XCTAssertTrue(waitFor(jevPreset), "JEV Cloud judge preset not found in Advanced disclosure")
         XCTAssertTrue(waitFor(customPreset), "Custom judge preset not found in Advanced disclosure")

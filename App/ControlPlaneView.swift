@@ -1179,7 +1179,24 @@ struct ControlPlaneView: View {
                     }
                     .animation(.snappy(duration: 0.2), value: settings.aiEngine)
                 }
-                DisclosureGroup("Advanced · External AI & APIs", isExpanded: $showAdvancedAI) {
+                Button {
+                    showAdvancedAI.toggle()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: showAdvancedAI ? "chevron.down" : "chevron.right")
+                            .font(.caption.bold())
+                        Text("Advanced · External AI & APIs")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.white)
+                        Spacer(minLength: 8)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("advancedAI.disclosure")
+                .accessibilityLabel("Advanced · External AI & APIs")
+                .accessibilityValue(showAdvancedAI ? "expanded" : "collapsed")
+                if showAdvancedAI {
                     VStack(spacing: 14) {
                 CardSection(title: "Custom Judge", icon: "server.rack") {
                     HStack(spacing: 8) {
@@ -1246,9 +1263,8 @@ struct ControlPlaneView: View {
                         }
                     }
                 }
-                    }
                 }
-                .accessibilityIdentifier("advancedAI.disclosure")
+                }
                 CardSection(title: "Slop Taste Prompt", icon: "text.quote") {
                     TextEditor(text: $settings.aiSlopPrompt).frame(minHeight: 90)
                         .padding(8).background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 10))
