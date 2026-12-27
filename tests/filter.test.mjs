@@ -1096,3 +1096,136 @@ test("sniffGraphQLParams captures features, passes it to __xgateSearchTopic, nat
   assert.equal(msg.tweets.length, 1); assert.ok(msg.users.length >= 2);
   assert.equal(sb.__XGATE_TEST_EXPORT__.getPendingNativeSearch(), null);
 });
+test("2026 X media_entities2 + quoted_tweet_results populate videoMediaMap", () => {
+  api.resetSessionState();
+  const payload = {
+    data: {
+      home: {
+        home_timeline_urt: {
+          instructions: [{
+            entries: [{
+              entryId: "tweet-2026001",
+              content: {
+                itemContent: {
+                  tweet_results: {
+                    result: {
+                      __typename: "Tweet",
+                      rest_id: "2026001",
+                      legacy: { full_text: "2026 X media_entities2 video post with high resolution", id_str: "2026001" },
+                      core: { user_results: { result: { core: { screen_name: "gpu_builder", name: "GPU Builder" }, profile_bio: { description: "RDNA engineer" }, relationship_counts: { followers: 8400 } } } },
+                      media_entities2: [{
+                        type: "video",
+                        video_info: {
+                          variants: [
+                            { content_type: "application/x-mpegURL", url: "https://video.twimg.com/amplify_video/1/pl/a.m3u8" },
+                            { bitrate: 2176000, content_type: "video/mp4", url: "https://video.twimg.com/amplify_video/1/vid/avc1/1920x1080/hi.mp4?tag=29" }
+                          ]
+                        }
+                      }]
+                    }
+                  }
+                }
+              }
+            }, {
+              entryId: "tweet-2026002",
+              content: {
+                itemContent: {
+                  tweet_results: {
+                    result: {
+                      __typename: "Tweet",
+                      rest_id: "2026002",
+                      legacy: { full_text: "Quote with nested 2026 video", id_str: "2026002" },
+                      quoted_tweet_results: {
+                        result: {
+                          __typename: "Tweet",
+                          rest_id: "2026003",
+                          legacy: { full_text: "Inner video", id_str: "2026003" },
+                          media_entities2: [{
+                            type: "video",
+                            video_info: {
+                              variants: [{ bitrate: 1280000, content_type: "video/mp4", url: "https://video.twimg.com/ext_tw_video/2/vid/avc1/1280x720/q.mp4" }]
+                            }
+                          }]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }]
+          }]
+        }
+      }
+    }
+  };
+  api.filterGraphQLPayload("https://api.x.com/graphql/2c6tmlXp4P7qsDigv9x-cQ/HomeTimeline", payload);
+  assert.equal(api.videoMediaMap.get("2026001")?.url, "https://video.twimg.com/amplify_video/1/vid/avc1/1920x1080/hi.mp4?tag=29");
+  assert.equal(api.videoMediaMap.get("2026001")?.label, "1080p");
+  assert.equal(api.videoMediaMap.get("2026002")?.url, "https://video.twimg.com/ext_tw_video/2/vid/avc1/1280x720/q.mp4");
+  assert.equal(api.videoMediaMap.get("2026003")?.url, "https://video.twimg.com/ext_tw_video/2/vid/avc1/1280x720/q.mp4");
+});
+test("2026 X plain <article> without data-testid gets inline ↓ and quick-block via aria-label=More", () => {
+  const statusLink = { getAttribute: (k) => k === "href" ? "/gpu_builder/status/2026001" : null, href: "https://x.com/gpu_builder/status/2026001" };
+  const makeBtnEl = () => {
+    const attrs = {};
+    return {
+      type: "", className: "", textContent: "", innerHTML: "", style: {},
+      setAttribute(k, v) { attrs[k] = v; }, getAttribute(k) { return attrs[k] || null; },
+      addEventListener() {}, remove() {}
+    };
+  };
+  const groupChildren = [];
+  const group = { style: { position: "static" }, appendChild(c) { c.parentNode = group; groupChildren.push(c); }, querySelector: (s) => s === "[data-xgate-dl-btn]" ? (groupChildren[0] || null) : null };
+  const moreParentChildren = [];
+  const moreParent = { style: { position: "static" }, appendChild(c) { c.parentNode = moreParent; moreParentChildren.push(c); }, querySelector: (s) => s === ".xgate-qb-btn" ? (moreParentChildren[0] || null) : null };
+  const moreBtn = { parentNode: moreParent };
+  const art = {
+    getAttribute: () => null, setAttribute() {}, removeAttribute() {},
+    querySelector(sel) {
+      if (sel === 'a[href*="/status/"]') return statusLink;
+      if (sel === "[role='group']") return group;
+      if (sel === '[aria-label="More"]') return moreBtn;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === 'a[href*="/status/"]') return [statusLink];
+      return [];
+    }
+  };
+  const docStub = {
+    readyState: "complete",
+    addEventListener() {},
+    createElement: () => makeBtnEl(),
+    querySelectorAll(sel) {
+      if (sel === 'article[data-testid="tweet"]') return [];
+      if (sel === "article") return [art];
+      return [];
+    }
+  };
+  const sb = loadInSandbox({ document: docStub, location: { pathname: "/home", href: "https://x.com/home", hostname: "x.com" }, getComputedStyle: () => ({ position: "static" }) });
+  sb.__XGATE_TEST_EXPORT__.videoMediaMap.set("2026001", { url: "https://video.twimg.com/amplify_video/1/vid/avc1/1920x1080/hi.mp4", label: "1080p", isGif: false });
+  sb.__xgateUpdateConfig({ enabled: true, showVideoDownloadButton: true, showInFeedQuickBlock: true });
+  assert.equal(groupChildren.length, 1);
+  assert.equal(groupChildren[0].getAttribute("aria-label"), "Download video");
+  assert.equal(moreParentChildren.length, 1);
+  assert.equal(moreParentChildren[0].getAttribute("aria-label"), "Quick block post");
+});
+test("api.x.com/graphql/ sniff + sessionStorage persists pendingNativeSearch across reload", async () => {
+  const store = {};
+  const sessionStorage = { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
+  const msgs = [];
+  const mock = async () => new Response(JSON.stringify({ errors: [{ message: "bad" }] }), { status: 400, headers: { "content-type": "application/json" } });
+  const location = { pathname: "/home", href: "https://x.com/home", hostname: "x.com" };
+  const sb1 = loadInSandbox({ fetch: mock, sessionStorage, document: { cookie: "ct0=abc123", addEventListener() {} }, location, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  await sb1.fetch("https://api.x.com/graphql/newQid2026/SearchTimeline?variables=%7B%7D");
+  assert.equal(store.__xgate_search_qid, "newQid2026");
+  await sb1.__xgateSearchTopic("req-reload", "RDNA R9700", ["Top"], 20);
+  assert.ok(store.__xgate_pending_search, "pending search must persist in sessionStorage");
+  // Simulate fresh JS context after full page reload sharing sessionStorage!
+  const sb2 = loadInSandbox({ sessionStorage, document: { cookie: "ct0=abc123", addEventListener() {} }, location: { pathname: "/search", href: "https://x.com/search?q=RDNA%20R9700&f=top", hostname: "x.com" }, webkit: { messageHandlers: { xGate: { postMessage: (m) => msgs.push(m) } } } });
+  sb2.__XGATE_TEST_EXPORT__.filterGraphQLPayload("https://api.x.com/graphql/newQid2026/AnySearchOp", searchPayload());
+  const msg = msgs.find((m) => m.type === "topicSearchResult" && m.requestId === "req-reload");
+  assert.ok(msg, JSON.stringify(msgs));
+  assert.equal(msg.ok, true);
+  assert.equal(store.__xgate_pending_search, undefined);
+});

@@ -327,7 +327,7 @@ final class TopicListsManager: ObservableObject {
     private func scheduleSearchTimeout(for req: TopicSearchRequest, settings: FilterSettings?) {
         searchTimeoutTask?.cancel()
         searchTimeoutTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(18))
+            try? await Task.sleep(for: .seconds(25))
             guard !Task.isCancelled, let self, self.pendingSearchRequest?.id == req.id else { return }
             if req.isNativeFeed {
                 self.isLoadingNativeFeed = false
