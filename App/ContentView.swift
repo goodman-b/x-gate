@@ -5,7 +5,15 @@ import SafariServices
 
 private let xgateAmber = Color(red: 1.0, green: 0.65, blue: 0.0)
 
+private struct CapsuleWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct ContentView: View {
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @StateObject private var settings = FilterSettings()
     @ObservedObject private var telemetry = TelemetryStore.shared
     @StateObject private var slopBrain = SlopBrain()
@@ -29,6 +37,9 @@ struct ContentView: View {
     @State private var activePost: ActivePostContext? = nil
     @State private var hidePostID: String? = nil
     @State private var fallbackShareTask: Task<Void, Never>? = nil
+    @State private var isVideoFullscreen = false
+    @State private var measuredCapsuleWidth: CGFloat = 0
+    @State private var islandDockedRight = true
 
     enum ActiveSheet: Identifiable, Equatable {
         case controlPlane(UUID)
@@ -51,7 +62,9 @@ struct ContentView: View {
 
     private static let capsuleSize = CGSize(width: 166, height: 44)
     private static let capsuleTrailing: CGFloat = 14
-    private static let capsuleBottom: CGFloat = 136
+    private func capsuleBottom(in proxy: GeometryProxy) -> CGFloat {
+        (verticalSizeClass == .compact || proxy.size.height < 500) ? 74 : 136
+    }
     private var capsuleWidth: CGFloat {
         // Estimate for edge-snap / clamping: 10pt horizontal padding each side +
         // 34pt hit zones + 4pt spacing + 0.5pt dividers for the three always-on
@@ -61,6 +74,9 @@ struct ContentView: View {
         if activePost != nil { w += 44 } // divider + post-action pill
         if let post = activePost, let videoUrl = post.videoUrl, !videoUrl.isEmpty { w += 44 } // divider + download pill
         return w
+    }
+    private var effectiveCapsuleWidth: CGFloat {
+        measuredCapsuleWidth > 0 ? measuredCapsuleWidth : capsuleWidth
     }
 
     private func runIslandAction(_ action: () -> Void) {
@@ -79,7 +95,9 @@ struct ContentView: View {
                 Color.black.ignoresSafeArea()
                 XWebView(settings: settings, telemetry: telemetry, listsManager: listsManager, topicLists: topicLists, slopBrain: slopBrain, videoDownloader: videoDownloader, navigateTarget: $navigateTarget,
                          reloadTrigger: $reloadTrigger, hidePostID: $hidePostID, backTrigger: $backTrigger, homeTrigger: $homeTrigger, selectedPinnedListID: $selectedPinnedListID,
-                         onActivePost: { activePost = $0 }, onSelectPinnedList: { id, height in selectedPinnedListID = id; pinnedTabBarHeight = height }, onQuickBlockPost: { activeSheet = .postAction($0) }, onCanGoBackChange: { canGoBack = $0 }) { url in activeSheet = .safari(url) }
+                         onActivePost: { activePost = $0 }, onSelectPinnedList: { id, height in selectedPinnedListID = id; pinnedTabBarHeight = height }, onQuickBlockPost: { activeSheet = .postAction($0) }, onCanGoBackChange: { canGoBack = $0 },
+                         onVideoFullscreen: { active in isVideoFullscreen = active },
+                         onPinnedTabBarHeight: { h in if h > 0 { pinnedTabBarHeight = h } }) { url in activeSheet = .safari(url) }
                     .ignoresSafeArea(edges: .bottom)
                 if let activeList = topicLists.localOnlyPinnedLists.first(where: { $0.id == selectedPinnedListID }) {
                     NativeListTimelineBody(list: activeList, topicLists: topicLists, videoDownloader: videoDownloader, topInset: 8) { url in
@@ -90,19 +108,34 @@ struct ContentView: View {
                     .padding(.top, max(56, pinnedTabBarHeight))
                     .transition(.opacity)
                 }
-                floatingIsland(in: proxy)
+                if !isVideoFullscreen { floatingIsland(in: proxy) }
+            }
+            .animation(.easeOut(duration: 0.18), value: isVideoFullscreen)
+            .onPreferenceChange(CapsuleWidthKey.self) { width in
+                if abs(width - measuredCapsuleWidth) > 0.5 { measuredCapsuleWidth = width }
+            }
+            .onChange(of: measuredCapsuleWidth) { _, _ in
+                capsuleOffset = dockedCapsuleOffset(capsuleOffset, in: proxy)
+                capsuleDragStart = capsuleOffset
             }
             .onAppear {
                 if UserDefaults.standard.object(forKey: "xgate.islandOffsetX") != nil,
                    UserDefaults.standard.object(forKey: "xgate.islandOffsetY") != nil {
                     let restored = CGSize(width: UserDefaults.standard.double(forKey: "xgate.islandOffsetX"),
                                           height: UserDefaults.standard.double(forKey: "xgate.islandOffsetY"))
-                    capsuleOffset = clampedCapsuleOffset(restored, in: proxy)
+                    let dockedRight = UserDefaults.standard.object(forKey: "xgate.floatingIslandDockedRight") != nil
+                        ? UserDefaults.standard.bool(forKey: "xgate.floatingIslandDockedRight")
+                        : true
+                    islandDockedRight = dockedRight
+                    let baseLeft = proxy.size.width - Self.capsuleTrailing - effectiveCapsuleWidth
+                    let leftOffset = Self.capsuleTrailing - baseLeft
+                    let snapped = CGSize(width: dockedRight ? 0 : leftOffset, height: restored.height)
+                    capsuleOffset = dockedCapsuleOffset(snapped, in: proxy)
                     capsuleDragStart = capsuleOffset
                 }
             }
             .onChange(of: proxy.size) { _, _ in
-                capsuleOffset = clampedCapsuleOffset(capsuleOffset, in: proxy)
+                capsuleOffset = dockedCapsuleOffset(capsuleOffset, in: proxy)
                 capsuleDragStart = capsuleOffset
             }
             .onChange(of: activePost) { _, _ in
@@ -270,6 +303,11 @@ struct ContentView: View {
         .frame(height: Self.capsuleSize.height)
         .background(Capsule().fill(Color.black.opacity(0.5)))
         .background(.ultraThinMaterial, in: Capsule())
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(key: CapsuleWidthKey.self, value: geo.size.width)
+            }
+        )
         .overlay(Capsule().stroke(Color.white.opacity(isDraggingCapsule ? 0.55 : 0.22), lineWidth: isDraggingCapsule ? 1 : 0.5))
         .shadow(color: isDraggingCapsule ? Color.white.opacity(0.25) : .black.opacity(0.45), radius: isDraggingCapsule ? 16 : 12, y: 4)
         .animation(.snappy(duration: 0.2), value: activePost?.videoUrl)
@@ -295,11 +333,13 @@ struct ContentView: View {
                     )
                     let clamped = clampedCapsuleOffset(proposed, in: proxy)
                     // PiP-style horizontal edge snap: symmetric 14pt margin on nearest screen edge.
-                    let baseLeft = proxy.size.width - Self.capsuleTrailing - capsuleWidth
-                    let centerX = baseLeft + clamped.width + capsuleWidth / 2
+                    let baseLeft = proxy.size.width - Self.capsuleTrailing - effectiveCapsuleWidth
+                    let centerX = baseLeft + clamped.width + effectiveCapsuleWidth / 2
                     let leftOffset = Self.capsuleTrailing - baseLeft
                     let rightOffset: CGFloat = 0
-                    let snapped = CGSize(width: centerX < proxy.size.width / 2 ? leftOffset : rightOffset, height: clamped.height)
+                    let dockRight = centerX >= proxy.size.width / 2
+                    let snapped = CGSize(width: dockRight ? rightOffset : leftOffset, height: clamped.height)
+                    islandDockedRight = dockRight
                     isDraggingCapsule = false
                     lastDragEndedAt = Date()
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
@@ -308,10 +348,11 @@ struct ContentView: View {
                     }
                     UserDefaults.standard.set(snapped.width, forKey: "xgate.islandOffsetX")
                     UserDefaults.standard.set(snapped.height, forKey: "xgate.islandOffsetY")
+                    UserDefaults.standard.set(islandDockedRight, forKey: "xgate.floatingIslandDockedRight")
                 }
         )
         .padding(.trailing, Self.capsuleTrailing)
-        .padding(.bottom, Self.capsuleBottom)
+        .padding(.bottom, capsuleBottom(in: proxy))
         .accessibilityElement(children: .contain)
         .accessibilityHint("Drag to reposition")
     }
@@ -341,18 +382,25 @@ struct ContentView: View {
     }
 
     private func clampedCapsuleOffset(_ proposed: CGSize, in proxy: GeometryProxy) -> CGSize {
-        let baseLeft = proxy.size.width - Self.capsuleTrailing - capsuleWidth
-        let baseTop = proxy.size.height - Self.capsuleBottom - Self.capsuleSize.height
-        let baseRight = baseLeft + capsuleWidth
+        let baseLeft = proxy.size.width - Self.capsuleTrailing - effectiveCapsuleWidth
+        let baseTop = proxy.size.height - capsuleBottom(in: proxy) - Self.capsuleSize.height
+        let baseRight = baseLeft + effectiveCapsuleWidth
         let baseBottom = baseTop + Self.capsuleSize.height
         let minX = Self.capsuleTrailing - baseLeft
         let maxX = proxy.size.width - Self.capsuleTrailing - baseRight
-        let minY = CGFloat(60) - baseTop
+        let minY = (verticalSizeClass == .compact || proxy.size.height < 500 ? CGFloat(16) : CGFloat(60)) - baseTop
         let maxY = proxy.size.height - 12 - baseBottom
         return CGSize(
             width: min(max(proposed.width, min(minX, maxX)), max(minX, maxX)),
             height: min(max(proposed.height, min(minY, maxY)), max(minY, maxY))
         )
+    }
+
+    private func dockedCapsuleOffset(_ proposed: CGSize, in proxy: GeometryProxy) -> CGSize {
+        let clamped = clampedCapsuleOffset(proposed, in: proxy)
+        let baseLeft = proxy.size.width - Self.capsuleTrailing - effectiveCapsuleWidth
+        let snappedX: CGFloat = islandDockedRight ? 0 : Self.capsuleTrailing - baseLeft
+        return clampedCapsuleOffset(CGSize(width: snappedX, height: clamped.height), in: proxy)
     }
 }
 

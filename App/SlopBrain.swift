@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import os
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -28,9 +29,10 @@ struct AppleEnumVerdict {
 private let appleV1cInstructions = """
 Classify the post into exactly one category. Default to a benign category (technical, news, opinion, or personal) unless the post clearly shows one of the slop categories. Most posts are benign.
 - technical: specific tool, model, benchmark, code, hardware, API, error, bug, or personal engineering experience. Introducing or announcing a product, tool, app, or open-source project, describing its features, or giving a download/link is technical, even if it says free, open-source, discounted, or mentions a price, warranty, or sale.
-- news: reporting a specific news event, announcement, or release.
-- opinion: a viewpoint, joke, story, or personal take without asking for engagement or promising rewards.
-- personal: personal life, hobby, or everyday update.
+- news: reporting a specific news event, announcement, or release, including official news, defense, or journalism clips. News footage, press clippings, and official agency posts are news even when dramatic or attention-grabbing.
+- opinion: a viewpoint, joke, story, or personal take without asking for engagement or promising rewards, including gaming or meme clips and reactions. Gaming clips, meme clips, and humorous reactions are opinion or personal, never promotionalGiveaway or genericHypeThread.
+- personal: personal life, hobby, or everyday update, including recommending a research paper or sharing what you are reading. Research paper recommendations, arXiv links, and 'must read' paper threads are personal or technical, never promotionalGiveaway or genericHypeThread.
+- Technical also covers developer dashboard, changelog, metrics, and product updates. Announcing a dashboard feature, usage stats, pricing page update, or 'now available in the console' is technical, never promotionalGiveaway or genericHypeThread.
 - promotionalGiveaway: ONLY for literal sweepstakes, contests, or airdrops offering cash, prizes, or crypto in exchange for following, liking, reposting, commenting, or dropping a wallet address, or asking the reader to send crypto to receive crypto back. Product announcements, free tiers, open-source or free model releases, free guides/tutorials, 'Register for free', 'Watch Now' links, newsletters, journalism, and visual demos are technical or news — NEVER promotionalGiveaway. Mentioning a product, open-sourcing a project, price, discount, sale, warranty, free/open-source software, or a free trial alone is NOT a giveaway.
 - engagementPrompt: ONLY if the post explicitly asks the reader to follow, like, repost, or comment in order to get a DM, link, giveaway entry, or follow-back. A plain link, download, or call to try a product is not an engagement prompt.
 - genericHypeThread: hollow viral hook like '99% of people use X wrong' or 'stop scrolling, 15 secret prompts' with no concrete technical specifics, often promising income.
@@ -46,6 +48,10 @@ Post: "Watch Now: deep dive on GPUs — free GPU guide for beginners." -> techni
 Post: "The new phone costs $899 with a 2-year warranty, currently 10% off." -> technical
 Post: "Comment AI and I will DM you my 100 prompts (must follow + RT)" -> engagementPrompt
 Post: "FREE $1,000 USDT GIVEAWAY! Follow, like, RT and comment your wallet address." -> promotionalGiveaway
+Post: "Watch: official defense briefing clip on new drone footage." -> news
+Post: "This speedrun clip is the funniest thing I've seen all week lol." -> opinion
+Post: "Highly recommend this paper on sparse attention — great read for anyone building long-context agents." -> personal
+Post: "New in your developer dashboard: API usage graphs, spend alerts, and per-project limits are live today." -> technical
 Confidence: 0-25 for genuine technical, news, opinion, or personal posts; 30-60 for borderline hype or self-promo; 70-100 for unmistakable slop.
 Reply with one short verbatim evidence phrase from the post, then the category, then the slop confidence.
 """
@@ -709,20 +715,103 @@ final class SlopBrain: ObservableObject {
     @available(iOS 26.0, *)
     private func respondWithTimeout(session: LanguageModelSession, prompt: String)
         async throws -> LanguageModelSession.Response<AppleEnumVerdict> {
-        try await withThrowingTaskGroup(of: LanguageModelSession.Response<AppleEnumVerdict>.self) { group in
-            group.addTask {
-                try await session.respond(
-                    to: prompt,
-                    generating: AppleEnumVerdict.self,
-                    options: GenerationOptions(temperature: 0.0))
+        // Race the 12s timer against the model call with a single-resume
+        // continuation, so an uncancellable ANE call can never hold the
+        // classifier past the deadline.
+        typealias Response = LanguageModelSession.Response<AppleEnumVerdict>
+        struct TimeoutRaceState {
+            var didResume = false
+            var continuation: CheckedContinuation<Response, Error>?
+            var timeoutTask: Task<Void, Never>?
+        }
+        let raceState = OSAllocatedUnfairLock(initialState: TimeoutRaceState())
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let wasCancelled = raceState.withLock { state -> Bool in
+                    if state.didResume { return true }
+                    state.continuation = continuation
+                    return false
+                }
+                if wasCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if Task.isCancelled {
+                    let pending = raceState.withLock { state -> CheckedContinuation<Response, Error>? in
+                        if state.didResume { return nil }
+                        state.didResume = true
+                        let pending = state.continuation
+                        state.continuation = nil
+                        return pending
+                    }
+                    pending?.resume(throwing: CancellationError())
+                    return
+                }
+                let timeoutTask = Task.detached {
+                    do {
+                        try await Task.sleep(nanoseconds: 12_000_000_000)
+                    } catch {
+                        return
+                    }
+                    let pending = raceState.withLock { state -> CheckedContinuation<Response, Error>? in
+                        if state.didResume { return nil }
+                        state.didResume = true
+                        state.timeoutTask = nil
+                        let pending = state.continuation
+                        state.continuation = nil
+                        return pending
+                    }
+                    pending?.resume(throwing: AppleAITimeoutError())
+                }
+                raceState.withLock { state in
+                    if state.didResume {
+                        timeoutTask.cancel()
+                    } else {
+                        state.timeoutTask = timeoutTask
+                    }
+                }
+                Task.detached {
+                    do {
+                        let response = try await session.respond(
+                            to: prompt,
+                            generating: AppleEnumVerdict.self,
+                            options: GenerationOptions(temperature: 0.0))
+                        let pending = raceState.withLock { state -> CheckedContinuation<Response, Error>? in
+                            if state.didResume { return nil }
+                            state.didResume = true
+                            state.timeoutTask?.cancel()
+                            state.timeoutTask = nil
+                            let pending = state.continuation
+                            state.continuation = nil
+                            return pending
+                        }
+                        pending?.resume(returning: response)
+                    } catch {
+                        let pending = raceState.withLock { state -> CheckedContinuation<Response, Error>? in
+                            if state.didResume { return nil }
+                            state.didResume = true
+                            state.timeoutTask?.cancel()
+                            state.timeoutTask = nil
+                            let pending = state.continuation
+                            state.continuation = nil
+                            return pending
+                        }
+                        pending?.resume(throwing: error)
+                    }
+                }
             }
-            group.addTask {
-                try await Task.sleep(nanoseconds: 12_000_000_000)
-                throw AppleAITimeoutError()
+        } onCancel: {
+            let (pending, timeoutTask) = raceState.withLock { state -> (CheckedContinuation<Response, Error>?, Task<Void, Never>?) in
+                if state.didResume { return (nil, nil) }
+                state.didResume = true
+                let pending = state.continuation
+                state.continuation = nil
+                let timeoutTask = state.timeoutTask
+                state.timeoutTask = nil
+                return (pending, timeoutTask)
             }
-            guard let response = try await group.next() else { throw AppleAITimeoutError() }
-            group.cancelAll()
-            return response
+            timeoutTask?.cancel()
+            pending?.resume(throwing: CancellationError())
         }
     }
 #endif

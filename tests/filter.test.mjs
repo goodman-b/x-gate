@@ -1043,7 +1043,7 @@ test("download button injects into [role=group] without caret", () => {
   assert.equal(group.children.length, 1);
   assert.equal(group.children[0].textContent, "↓");
 });
-test("[role=group] download button is inline relative; caret fallback stays absolute right:60px", () => {
+test("[role=group] download button is inline relative; caret fallback stays absolute with safe-area offset", () => {
   function harness(useGroup) {
     const group = { style: {}, children: [], appendChild(el) { el.parentNode = this; this.children.push(el); }, querySelector: () => null };
     const parent = { style: {}, children: [], appendChild(el) { el.parentNode = this; this.children.push(el); }, querySelector: () => null };
@@ -1061,7 +1061,7 @@ test("[role=group] download button is inline relative; caret fallback stays abso
   assert.ok(gBtn.style.cssText.includes("margin-left:6px") && gBtn.style.cssText.includes("flex:0 0 auto"), gBtn.style.cssText);
   assert.ok(!gBtn.style.cssText.includes("position:absolute") && !gBtn.style.cssText.includes("right:60px"), gBtn.style.cssText);
   const cBtn = harness(false);
-  assert.ok(cBtn.style.cssText.includes("position:absolute") && cBtn.style.cssText.includes("right:60px"), cBtn.style.cssText);
+  assert.ok(cBtn.style.cssText.includes("position:absolute") && cBtn.style.cssText.includes("right:calc(60px + env(safe-area-inset-right, 0px))"), cBtn.style.cssText);
 });
 test("playing video in modal without /status/ id emits activePost id video with videoUrl", () => {
   const msgs = [];
@@ -1729,4 +1729,39 @@ test("blocked dedup: same tweet stripped twice, 1 event; reset clears", () => {
   assert.equal(r2.events.filter((e) => e.tweetId === "dup1").length, 0);
   api.resetSessionState();
   assert.equal(api.filterGraphQLPayload(d(), { hideReposts: true }).events.filter((e) => e.tweetId === "dup1").length, 1);
+});
+
+// ---- landscape / fullscreen / blue-check telemetry ----
+test("hideBlueCheckSlop: low-score reply emits blue-reply/filter; scored post emits blue-slop/slop with real score", () => {
+  api.resetSessionState();
+  const d = wrap([
+    makeEntry("tweet-br", { restId: "br1", text: "just replying hello", handle: "blue1", verified: true, reply: true }),
+    makeEntry("tweet-bs", { restId: "bs1", text: "follow for follow", handle: "blue2", verified: true }),
+    makeEntry("tweet-keep", { restId: "keep1", text: "normal post", handle: "bob" }),
+  ]);
+  const r = api.filterGraphQLPayload(d, { hideBlueCheckSlop: true, slopAction: "hide" });
+  const br = r.events.find((e) => e.tweetId === "br1");
+  assert.equal(br?.reason, "blue-reply");
+  assert.equal(br?.category, "filter");
+  const bs = r.events.find((e) => e.tweetId === "bs1");
+  assert.equal(bs?.reason, "blue-slop");
+  assert.equal(bs?.category, "slop");
+  assert.ok(bs.score >= 0.30, JSON.stringify(bs));
+  assert.ok(idsOf(r.filtered).includes("tweet-keep"));
+});
+test("window.__xgateSyncLayout is exposed and runs cleanly without throwing", () => {
+  const sb = loadInSandbox();
+  assert.equal(typeof sb.__xgateSyncLayout, "function");
+  assert.doesNotThrow(() => sb.__xgateSyncLayout());
+});
+test("applyCosmeticCSS includes landscape responsive pinned-tab CSS", () => {
+  let cssText = "";
+  const styleEl = { id: "", set textContent(v) { cssText = v; }, get textContent() { return cssText; } };
+  const docStub = { getElementById: () => null, createElement: () => styleEl, head: { appendChild(el) { cssText = el.textContent; } }, addEventListener() {} };
+  const sb = loadInSandbox({ document: docStub });
+  sb.__XGATE_TEST_EXPORT__.applyCosmeticCSS();
+  assert.ok(cssText.includes("@media (orientation: landscape) and (max-height: 500px)"), cssText);
+  assert.ok(cssText.includes("[data-xgate-pinned-tab]{height:44px!important;min-width:76px!important;padding:0 12px!important;font-size:14px!important;}"), cssText);
+  assert.ok(cssText.includes("[data-xgate-pinned-tab] [data-xgate-tab-bar='1']{left:12px!important;right:12px!important;height:3px!important;}"), cssText);
+  assert.ok(cssText.includes(".xgate-collapsed-bar{box-sizing:border-box;max-width:100%;line-height:1.35;white-space:normal;}"), cssText);
 });

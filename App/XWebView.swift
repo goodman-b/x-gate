@@ -45,11 +45,14 @@ struct XWebView: UIViewRepresentable {
     var onSelectPinnedList: (String?, CGFloat) -> Void = { _, _ in }
     var onQuickBlockPost: (ActivePostContext) -> Void = { _ in }
     var onCanGoBackChange: (Bool) -> Void = { _ in }
+    var onVideoFullscreen: (Bool) -> Void = { _ in }
+    var onPinnedTabBarHeight: (CGFloat) -> Void = { _ in }
     var onExternalLink: (URL) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(settings: settings, telemetry: telemetry, listsManager: listsManager, topicLists: topicLists, slopBrain: slopBrain, videoDownloader: videoDownloader, onExternalLink: onExternalLink,
-                    onActivePost: onActivePost, onQuickBlockPost: onQuickBlockPost, onCanGoBackChange: onCanGoBackChange, onSelectPinnedList: onSelectPinnedList)
+                    onActivePost: onActivePost, onQuickBlockPost: onQuickBlockPost, onCanGoBackChange: onCanGoBackChange, onSelectPinnedList: onSelectPinnedList,
+                    onVideoFullscreen: onVideoFullscreen, onPinnedTabBarHeight: onPinnedTabBarHeight)
     }
 
     func currentConfigJSON() -> String {
@@ -61,9 +64,12 @@ struct XWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = true
+        config.allowsAirPlayForMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.preferences.isElementFullscreenEnabled = true
         let osVersion = UIDevice.current.systemVersion
         config.applicationNameForUserAgent = "Version/\(osVersion) Mobile/15E148 Safari/604.1"
         let controller = WKUserContentController()
@@ -81,6 +87,8 @@ struct XWebView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
         webView.backgroundColor = .black
         webView.isOpaque = false
         webView.scrollView.backgroundColor = .black
@@ -118,6 +126,12 @@ struct XWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.onVideoFullscreen = onVideoFullscreen
+        context.coordinator.onPinnedTabBarHeight = onPinnedTabBarHeight
+        if webView.bounds.size != .zero && context.coordinator.lastBoundsSize != webView.bounds.size {
+            context.coordinator.lastBoundsSize = webView.bounds.size
+            webView.evaluateJavaScript("window.__xgateSyncLayout && window.__xgateSyncLayout();") { _, _ in }
+        }
         if let target = navigateTarget, context.coordinator.lastNavigateTarget != target {
             context.coordinator.lastNavigateTarget = target
             Task { @MainActor in
@@ -234,6 +248,9 @@ struct XWebView: UIViewRepresentable {
         let onQuickBlockPost: (ActivePostContext) -> Void
         let onCanGoBackChange: (Bool) -> Void
         let onSelectPinnedList: (String?, CGFloat) -> Void
+        var onVideoFullscreen: (Bool) -> Void
+        var onPinnedTabBarHeight: (CGFloat) -> Void
+        var lastBoundsSize: CGSize = .zero
         var lastPinnedListsKey: String?
         var lastSelectedPinnedListID: String?? = nil
         weak var webView: WKWebView?
@@ -254,8 +271,10 @@ struct XWebView: UIViewRepresentable {
         var didInitialXListSync: Bool = false
         var dispatchedXListActionIDs: Set<String> = []
         var inFlightSearchId: String?
+        private var reportedBlockedTweetIDs: Set<String> = []
         init(settings: FilterSettings, telemetry: TelemetryStore, listsManager: FilterListsManager, topicLists: TopicListsManager, slopBrain: SlopBrain, videoDownloader: VideoDownloader, onExternalLink: @escaping (URL) -> Void,
-             onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void, onCanGoBackChange: @escaping (Bool) -> Void, onSelectPinnedList: @escaping (String?, CGFloat) -> Void = { _, _ in }) {
+             onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void, onCanGoBackChange: @escaping (Bool) -> Void, onSelectPinnedList: @escaping (String?, CGFloat) -> Void = { _, _ in },
+             onVideoFullscreen: @escaping (Bool) -> Void = { _ in }, onPinnedTabBarHeight: @escaping (CGFloat) -> Void = { _ in }) {
             self.settings = settings
             self.telemetry = telemetry
             self.listsManager = listsManager
@@ -267,6 +286,8 @@ struct XWebView: UIViewRepresentable {
             self.onQuickBlockPost = onQuickBlockPost
             self.onCanGoBackChange = onCanGoBackChange
             self.onSelectPinnedList = onSelectPinnedList
+            self.onVideoFullscreen = onVideoFullscreen
+            self.onPinnedTabBarHeight = onPinnedTabBarHeight
         }
         func reportCanGoBack(_ value: Bool? = nil) {
             let path = webView?.url?.path ?? ""
@@ -330,7 +351,8 @@ struct XWebView: UIViewRepresentable {
             handler.owner = self
             controller.add(handler, name: "xGate")
             config.userContentController = controller
-            let harvester = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+            let harvesterFrame = webView?.bounds ?? CGRect(x: 0, y: 0, width: 390, height: 844)
+            let harvester = WKWebView(frame: harvesterFrame, configuration: config)
             harvester.alpha = 0.01
             harvester.isUserInteractionEnabled = false
             harvester.isAccessibilityElement = false
@@ -370,6 +392,7 @@ struct XWebView: UIViewRepresentable {
             let reason = body["reason"] as? String ?? "slop"
             let category = body["category"] as? String ?? reason
             let surface = body["surface"] as? String ?? "unknown"
+            if settings.totalBlocked == 0 { reportedBlockedTweetIDs.removeAll() }
             let rawTid = (body["tweetId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let entryId = (body["entryId"] as? String ?? "")
             let tweetID = rawTid.isEmpty ? entryId : rawTid
@@ -389,9 +412,6 @@ struct XWebView: UIViewRepresentable {
             let isMuted = normalizedCategory == "muted" || normalizedReason == "muted"
             let isFilter = normalizedCategory == "filter" || filterReasons.contains(normalizedReason)
             let statsCategory = (isMuted || isFilter) ? "clutter" : category
-            settings.record(category: statsCategory, count: 1, reason: reason,
-                            handle: handle, snippet: snippet, tweetId: tweetID,
-                            score: score, surface: surface)
             let decision: String
             let engine: String
             if isMuted {
@@ -407,6 +427,17 @@ struct XWebView: UIViewRepresentable {
                 decision = category
                 engine = normalizedCategory.contains("heuristic") ? "heuristic" : "js_filter"
             }
+            if !tweetID.isEmpty {
+                let reportKey = "\(tweetID)|\(decision)|\(reason)"
+                if reportedBlockedTweetIDs.contains(reportKey) { return }
+                reportedBlockedTweetIDs.insert(reportKey)
+                if reportedBlockedTweetIDs.count >= 4000 {
+                    reportedBlockedTweetIDs.removeAll(keepingCapacity: true)
+                }
+            }
+            settings.record(category: statsCategory, count: 1, reason: reason,
+                            handle: handle, snippet: snippet, tweetId: tweetID,
+                            score: score, surface: surface)
             telemetry.log(TelemetryEvent(
                 ts: xgateWebTelemetryTimestamp(),
                 device: TelemetryStore.deviceModelIdentifier(),
@@ -501,6 +532,14 @@ struct XWebView: UIViewRepresentable {
                             saveToPhotos: true
                         )
                     }
+                }
+            case "videoFullscreen":
+                onVideoFullscreen(body["active"] as? Bool ?? false)
+            case "pinnedTabGeometry":
+                if let bottom = body["tabBarBottom"] as? Double, bottom > 0 {
+                    onPinnedTabBarHeight(CGFloat(bottom))
+                } else if let n = body["tabBarBottom"] as? NSNumber, n.doubleValue > 0 {
+                    onPinnedTabBarHeight(CGFloat(n.doubleValue))
                 }
             case "selectPinnedList":
                 let rawListId = body["listId"] as? String
@@ -622,7 +661,7 @@ struct XWebView: UIViewRepresentable {
                 let osVersion = UIDevice.current.systemVersion
                 configuration.applicationNameForUserAgent = "Version/\(osVersion) Mobile/15E148 Safari/604.1"
                 configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
-                let container = UIView(frame: webView.bounds)
+                let container = UIView(frame: webView.superview?.bounds ?? webView.bounds)
                 container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 container.backgroundColor = .black
                 let child = WKWebView(frame: container.bounds, configuration: configuration)
@@ -636,15 +675,15 @@ struct XWebView: UIViewRepresentable {
                 close.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
                 close.tintColor = .white
                 close.backgroundColor = UIColor.black.withAlphaComponent(0.6)
-                close.layer.cornerRadius = 18
+                close.layer.cornerRadius = 22
                 close.translatesAutoresizingMaskIntoConstraints = false
                 close.addTarget(self, action: #selector(closeTopPopup), for: .touchUpInside)
                 container.addSubview(close)
                 NSLayoutConstraint.activate([
-                    close.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 10),
-                    close.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor, constant: -14),
-                    close.widthAnchor.constraint(equalToConstant: 36),
-                    close.heightAnchor.constraint(equalToConstant: 36)
+                    close.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 6),
+                    close.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor, constant: -10),
+                    close.widthAnchor.constraint(equalToConstant: 44),
+                    close.heightAnchor.constraint(equalToConstant: 44)
                 ])
                 (webView.superview ?? webView).addSubview(container)
                 popupWebViews.append(child)

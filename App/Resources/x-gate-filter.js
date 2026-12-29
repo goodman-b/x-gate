@@ -638,7 +638,11 @@
     if (cfg.hideQuotes && t.isQuote) return "quote";
     if (cfg.hideReplies && t.isReply && !isThread) return "reply";
     if (cfg.hideBlueCheckReplies && t.isReply && t.isBlueVerified) return "blue-reply";
-    if (cfg.hideBlueCheckSlop && t.isBlueVerified && (isThread || t.isReply || scoreSlop(t, cfg).score >= 30)) return "blue-slop";
+    if (cfg.hideBlueCheckSlop && t.isBlueVerified) {
+      var blueSlopScore = scoreSlop(t, cfg).score;
+      if (blueSlopScore >= 30) return "blue-slop";
+      if (isThread || t.isReply) return "blue-reply";
+    }
     if (isMuted(t.text, t.handle, cfg)) return "muted";
     return null;
   }
@@ -851,6 +855,8 @@
       var cfg = getConfig(); var css = "";
       if (cfg.hideGrokAndPremium) css += 'a[href*="/i/premium"],[data-testid="super-upsell-dismiss"],a[href="/i/grok"],a[aria-label="Grok"],[aria-label="Grok"],a[href*="apps.apple.com"]{display:none!important}';
       if (cfg.hideVanityMetrics) css += 'a[href*="/analytics"]{display:none!important}[role="group"] [data-testid="app-text-transition-container"]{display:none!important}';
+      css += "@media (orientation: landscape) and (max-height: 500px){[data-xgate-pinned-tab]{height:44px!important;min-width:76px!important;padding:0 12px!important;font-size:14px!important;}[data-xgate-pinned-tab] [data-xgate-tab-bar='1']{left:12px!important;right:12px!important;height:3px!important;}}";
+      css += ".xgate-collapsed-bar{box-sizing:border-box;max-width:100%;line-height:1.35;white-space:normal;}";
       asList(cfg.extraCosmeticCSS).forEach(function (sel) {
         var s = String(sel).trim();
         if (s && s.indexOf("{") < 0 && s.indexOf("}") < 0 && s.indexOf(";") < 0) css += s + "{display:none!important}";
@@ -1027,7 +1033,7 @@
         if (parent === group) {
           button.style.cssText = "position:relative;margin-left:6px;flex:0 0 auto;width:28px;height:28px;min-width:28px;min-height:28px;padding:0;border:1px solid rgba(88, 166, 255, 0.45);border-radius:999px;background:rgba(29, 155, 240, 0.14);color:rgba(88, 166, 255, 0.96);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:10;opacity:0.95;vertical-align:middle;font-size:14px;line-height:1;";
         } else {
-          button.style.cssText = "position:absolute;right:60px;top:50%;transform:translateY(-50%);width:28px;height:28px;min-width:28px;min-height:28px;padding:0;margin:0;border:1px solid rgba(88, 166, 255, 0.45);border-radius:999px;background:rgba(29, 155, 240, 0.14);color:rgba(88, 166, 255, 0.96);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:10;opacity:0.95;vertical-align:middle;font-size:14px;line-height:1;";
+          button.style.cssText = "position:absolute;right:calc(60px + env(safe-area-inset-right, 0px));top:50%;transform:translateY(-50%);width:28px;height:28px;min-width:28px;min-height:28px;padding:0;margin:0;border:1px solid rgba(88, 166, 255, 0.45);border-radius:999px;background:rgba(29, 155, 240, 0.14);color:rgba(88, 166, 255, 0.96);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:10;opacity:0.95;vertical-align:middle;font-size:14px;line-height:1;";
           var position = window.getComputedStyle ? window.getComputedStyle(parent).position : parent.style.position;
           if (!position || position === "static") parent.style.position = "relative";
         }
@@ -1072,7 +1078,7 @@
         button.setAttribute("title", "Quick block post");
         button.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M5 19L19 5"></path></svg>';
         var qbIsInlineGroup = (parent === group);
-        button.style.cssText = (qbIsInlineGroup ? "position:relative;margin-left:6px;flex:0 0 auto;" : "position:absolute;right:30px;top:50%;transform:translateY(-50%);") + "width:28px;height:28px;min-width:28px;min-height:28px;padding:0;margin-top:0;margin-bottom:0;margin-right:0;border:1px solid rgba(255,255,255,0.35);border-radius:999px;background:rgba(255,255,255,0.08);color:rgba(255,255,255,0.65);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:20;opacity:0.9;vertical-align:middle;";
+        button.style.cssText = (qbIsInlineGroup ? "position:relative;margin-left:6px;flex:0 0 auto;" : "position:absolute;right:calc(30px + env(safe-area-inset-right, 0px));top:50%;transform:translateY(-50%);") + "width:28px;height:28px;min-width:28px;min-height:28px;padding:0;margin-top:0;margin-bottom:0;margin-right:0;border:1px solid rgba(255,255,255,0.35);border-radius:999px;background:rgba(255,255,255,0.08);color:rgba(255,255,255,0.65);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:20;opacity:0.9;vertical-align:middle;";
         if (!qbIsInlineGroup) {
           var position = window.getComputedStyle ? window.getComputedStyle(parent).position : parent.style.position;
           if (!position || position === "static") parent.style.position = "relative";
@@ -1136,6 +1142,7 @@
   }
   function findPlayingOrModalVideo() {
     var vids = collectVideoElements(); if (!vids.length) return null;
+    for (var fi = 0; fi < vids.length; fi++) { var fv = vids[fi]; if (fv && fv.webkitDisplayingFullscreen === true) return fv; }
     for (var i = 0; i < vids.length; i++) { var v = vids[i]; if (v && !v.paused && !v.ended && v.readyState >= 2) return v; }
     for (var j = 0; j < vids.length; j++) { var mv = vids[j]; if (!mv) continue; var inModal = false; try { inModal = !!(mv.closest && (mv.closest('[role="dialog"]') || mv.closest('[data-testid="videoPlayer"]'))); } catch (_) {} if (inModal && mv.readyState >= 2) return mv; }
     return null;
@@ -1185,6 +1192,7 @@
     lastActivePostID = id; lastActivePostText = text; lastActivePostVideo = videoUrl; lastActivePostMissing = false;
   }
   var activePinnedListId = null;
+  var lastTabBarBottom = null;
   function setActivePinnedList(id) { activePinnedListId = id || null; try { if (typeof window !== "undefined") window.__XGATE_CONFIG__ = Object.assign({}, window.__XGATE_CONFIG__ || {}, { activePinnedListId: activePinnedListId }); } catch (_) {} }
   function updatePinnedTabHighlights(tablist) {
     try {
@@ -1212,6 +1220,7 @@
       var pathname = window.location.pathname || "";
       if (pathname !== "/home" && pathname !== "/") {
         Array.prototype.forEach.call(document.querySelectorAll('[data-xgate-pinned-tab]') || [], function (b) { if (b && b.remove) b.remove(); });
+        lastTabBarBottom = null;
         return;
       }
       var tablists = document.querySelectorAll('[role="tablist"]');
@@ -1224,6 +1233,12 @@
         if (hasNative) { tablist = tablists[ti]; break; }
       }
       if (!tablist) return;
+      var tabBarBottom = 0;
+      try { tabBarBottom = Math.round((tablist.getBoundingClientRect ? tablist.getBoundingClientRect().bottom : 0) || 0); } catch (_) { tabBarBottom = 0; }
+      if (tabBarBottom > 0 && tabBarBottom !== lastTabBarBottom) {
+        lastTabBarBottom = tabBarBottom;
+        postMessage({ type: "pinnedTabGeometry", tabBarBottom: tabBarBottom });
+      }
       Array.prototype.forEach.call(tablist.querySelectorAll('[role="tab"]') || [], function (btn) {
         if (!btn || !btn.getAttribute || btn.getAttribute("data-xgate-pinned-tab")) return;
         if (btn.getAttribute("data-xgate-native-tab-bound") === "1") return;
@@ -1347,6 +1362,18 @@
     hookHistory("pushState"); hookHistory("replaceState");
     if (window.addEventListener) window.addEventListener("popstate", syncActivePost);
     try { if (typeof document !== "undefined" && document.addEventListener) { document.addEventListener("play", syncActivePost, true); document.addEventListener("playing", syncActivePost, true); document.addEventListener("loadedmetadata", syncActivePost, true); } } catch (_) {}
+    try {
+      if (typeof document !== "undefined" && document.addEventListener) {
+        document.addEventListener("webkitbeginfullscreen", function () { postMessage({ type: "videoFullscreen", active: true }); syncActivePost(); }, true);
+        document.addEventListener("webkitendfullscreen", function () { postMessage({ type: "videoFullscreen", active: false }); syncActivePost(); }, true);
+        document.addEventListener("fullscreenchange", function () {
+          var active = false;
+          try { active = Boolean(document.fullscreenElement || document.webkitFullscreenElement); } catch (_) { active = false; }
+          postMessage({ type: "videoFullscreen", active: active });
+          syncActivePost();
+        }, true);
+      }
+    } catch (_) {}
     if (typeof window.setInterval === "function") window.setInterval(syncActivePost, 600);
   }
   var api = { sniffGraphQLParams: typeof sniffGraphQLParams !== "undefined" ? sniffGraphQLParams : null, getPendingNativeSearch: function () { return pendingNativeSearch; }, findEngagementGroup: typeof findEngagementGroup !== "undefined" ? findEngagementGroup : null, parseVideoResolution: parseVideoResolution, selectVideoVariant: selectVideoVariant, processTweetVideoMedia: processTweetVideoMedia, findArticleVideoFallback: findArticleVideoFallback, parseUser: parseUser, unwrapTweetResult: unwrapTweetResult, parseSearchTimeline: parseSearchTimeline, PUBLIC_WEB_BEARER: PUBLIC_WEB_BEARER, findDocumentVideoFallback: findDocumentVideoFallback, syncActivePost: syncActivePost, syncPinnedTimelineTabs: syncPinnedTimelineTabs, extractTweetText: extractTweetText, meaningfulTextLength: meaningfulTextLength, isOrganicWorthy: isOrganicWorthy, videoMediaMap: videoMediaMap, annotateArticles: typeof annotateArticles !== "undefined" ? annotateArticles : null, extractPostContext: typeof postContextFromArticle !== "undefined" ? postContextFromArticle : null, applyVideoDownloadButtons: typeof applyVideoDownloadButtons !== "undefined" ? applyVideoDownloadButtons : null, applyQuickBlockButtons: typeof applyQuickBlockButtons !== "undefined" ? applyQuickBlockButtons : null, isTelemetryURL: isTelemetryURL, isExtraBlockedURL: isExtraBlockedURL, filterGraphQLPayload: filterGraphQLPayload, detectSurface: detectSurface, isGraphQLOrTimeline: isGraphQLOrTimeline, isPromotedEntry: isPromotedEntry, isClutterEntry: isClutterEntry, matchesSlop: matchesSlop, getConfig: getConfig, DEFAULT_CONFIG: DEFAULT_CONFIG, scoreSlop: scoreSlop, isMuted: isMuted, containsWholeWord: containsWholeWord, isValidRegex: isValidRegex, foldText: foldText, MuteEngine: MuteEngine, cleanExpandedUrl: cleanExpandedUrl, cleanLinksIn: cleanLinksIn, extractTweet: extractTweet, applyCosmeticCSS: applyCosmeticCSS, applyDomVerdicts: applyDomVerdicts, verdictMap: verdictMap, revealedIds: revealedIds, getVerdicts: function () { return Array.from(verdictMap.values()); }, resetSessionState: resetSessionState, isParody: isParody, matchFilterRule: matchFilterRule, reportedBlockedIds: reportedBlockedIds, hasCommunityNoteIn: hasCommunityNoteIn };
@@ -1375,6 +1402,25 @@
     applyHiddenPosts();
   };
   window.__xgateApplyVerdicts = function (list) { (list || []).forEach(function (v) { if (v && v.id) verdictMap.set(String(v.id), v); }); applyDomVerdicts(); };
+  var layoutSyncTimer = null;
+  function scheduleLayoutSync() {
+    try {
+      if (layoutSyncTimer) clearTimeout(layoutSyncTimer);
+      layoutSyncTimer = setTimeout(function () { layoutSyncTimer = null; try { window.__xgateSyncLayout(); } catch (_) {} }, 150);
+    } catch (_) {}
+  }
+  window.__xgateSyncLayout = function () {
+    try { syncActivePost(); } catch (_) {}
+    try { syncPinnedTimelineTabs(); } catch (_) {}
+    try { applyVideoDownloadButtons(); } catch (_) {}
+    try { applyQuickBlockButtons(); } catch (_) {}
+  };
+  try {
+    if (window.addEventListener) {
+      window.addEventListener("resize", scheduleLayoutSync, { passive: true });
+      window.addEventListener("orientationchange", scheduleLayoutSync, { passive: true });
+    }
+  } catch (_) {}
   window.__xgateNavigate = function (url) { try { var u = new URL(String(url)); var h = u.host; if (h === "x.com" || h.endsWith(".x.com") || h === "twitter.com" || h.endsWith(".twitter.com")) { window.location.href = u.href; return true; } } catch (_) {} return false; };
   function maybeClickFollowing() {
     try {

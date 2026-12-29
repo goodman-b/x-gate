@@ -8,8 +8,8 @@ settings:
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
     PRODUCT_BUNDLE_IDENTIFIER: app.xtrmntr.client
-    MARKETING_VERSION: "2.14.0"
-    CURRENT_PROJECT_VERSION: "42"
+    MARKETING_VERSION: "2.15.0"
+    CURRENT_PROJECT_VERSION: "43"
 targets:
   XGate:
     type: application
@@ -24,11 +24,18 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: xtrmntr
-        CFBundleShortVersionString: "2.14.0"
-        CFBundleVersion: "42"
+        CFBundleShortVersionString: "2.15.0"
+        CFBundleVersion: "43"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: "xtrmntr connects to your local fleet judge or BYO AI server on LAN/Tailscale to classify slop and curate your feed."
         NSPhotoLibraryAddUsageDescription: "xtrmntr saves downloaded videos directly to your Photos library."
         NSAppTransportSecurity:

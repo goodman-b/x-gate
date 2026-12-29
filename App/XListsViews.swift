@@ -326,9 +326,11 @@ struct XListsHomeView: View {
                     Label("New", systemImage: "plus")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 12).frame(height: 36)
+                        .background(xListsBlue, in: RoundedRectangle(cornerRadius: 11))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .background(xListsBlue, in: RoundedRectangle(cornerRadius: 11))
                 .accessibilityIdentifier("newXListButton")
                 .accessibilityLabel("New X List")
             }
@@ -498,6 +500,7 @@ struct XListDetailSheet: View {
                     Text("List no longer available.").font(.caption).foregroundStyle(.secondary).padding()
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(Color.black)
             .navigationTitle(list?.name ?? "List")
             .navigationBarTitleDisplayMode(.inline)
@@ -548,6 +551,7 @@ struct XListDetailSheet: View {
         }
         .padding(16)
         .padding(.bottom, 24)
+        .safeAreaPadding(.bottom, 12)
     }
 
     private func overviewCard(_ list: TopicFollowList) -> some View {
@@ -763,6 +767,7 @@ struct NewXListSheet: View {
                 }
                 .padding(16)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(Color.black)
             .navigationTitle("New X List")
             .navigationBarTitleDisplayMode(.inline)

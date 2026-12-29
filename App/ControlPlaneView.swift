@@ -107,7 +107,7 @@ struct FeatureInfoButton: View {
             .multilineTextAlignment(.leading)
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
-            .frame(width: 280, alignment: .leading)
+            .frame(maxWidth: 280, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .preferredColorScheme(.dark)
             .presentationCompactAdaptation(.popover)
@@ -198,6 +198,7 @@ struct ControlPlaneView: View {
     var reload: () -> Void
     var onOpenURL: (URL) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @FocusState private var isInputFocused: Bool
     @State private var isTestingSync = false
     @State private var actionedEventIDs: [String: String] = [:]
@@ -298,7 +299,7 @@ struct ControlPlaneView: View {
                 .overlay(RoundedRectangle(cornerRadius: xListsRadius).stroke(xListsHairline, lineWidth: 0.5))
 
                 // Presets 2x2
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 10)], spacing: 10) {
                     ForEach(presetInfos, id: \.preset) { info in
                         let active = settings.activePreset == info.preset
                         Button { settings.applyPreset(info.preset) } label: {
@@ -442,7 +443,7 @@ struct ControlPlaneView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 76)
+            .padding(.bottom, verticalSizeClass == .compact ? 24 : 76)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
@@ -747,7 +748,7 @@ struct ControlPlaneView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 76)
+            .padding(.bottom, verticalSizeClass == .compact ? 24 : 76)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
@@ -796,7 +797,7 @@ struct ControlPlaneView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 76)
+            .padding(.bottom, verticalSizeClass == .compact ? 24 : 76)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
@@ -1143,7 +1144,7 @@ struct ControlPlaneView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 76)
+            .padding(.bottom, verticalSizeClass == .compact ? 24 : 76)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
@@ -1222,7 +1223,7 @@ struct ControlPlaneView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 76)
+            .padding(.bottom, verticalSizeClass == .compact ? 24 : 76)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
@@ -1238,6 +1239,7 @@ struct PostActionSheet: View {
     let videoDownloader: VideoDownloader
     var onHidePost: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var muteDuration: MuteDuration = .forever
     @State private var mutedCandidates: Set<String> = []
 
@@ -1424,7 +1426,7 @@ struct PostActionSheet: View {
                     }
                 }
                 .padding(16)
-                .padding(.bottom, 76)
+                .padding(.bottom, verticalSizeClass == .compact ? 24 : 76)
             }
             .scrollDismissesKeyboard(.interactively)
         .background(Color.black)
@@ -1433,7 +1435,7 @@ struct PostActionSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         }
         .preferredColorScheme(.dark)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(verticalSizeClass == .compact ? [.large] : [.medium, .large])
     }
 
     private func isKeywordMuted(_ candidate: String) -> Bool {
@@ -1481,6 +1483,7 @@ struct PostActionSheet: View {
 struct AddCustomListSheet: View {
     @ObservedObject var listsManager: FilterListsManager
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var name = ""
     @State private var url = ""
     @State private var kind: FilterListKind = .adblock
@@ -1520,7 +1523,7 @@ struct AddCustomListSheet: View {
                     }
                 }
                 .padding(16)
-                .padding(.bottom, 76)
+                .padding(.bottom, verticalSizeClass == .compact ? 24 : 76)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Color.black)
@@ -1539,6 +1542,7 @@ struct NativeListTimelineBody: View {
     @ObservedObject var videoDownloader: VideoDownloader
     var topInset: CGFloat = 0
     var onOpenURL: (URL) -> Void
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var tweets: [NativeFeedTweet] { topicLists.tweets(for: list.id) }
 
@@ -1595,6 +1599,8 @@ struct NativeListTimelineBody: View {
                             if let videoUrl = tweet.videoUrl, !videoUrl.isEmpty {
                                 Button { Task { await videoDownloader.downloadAndSave(urlString: videoUrl, tweetId: tweet.id, handle: tweet.handle, label: tweet.videoLabel ?? "HD", saveToPhotos: true) } } label: {
                                     Image(systemName: "arrow.down.circle.fill").font(.title3).foregroundStyle(xListsBlue)
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityLabel("Download video").accessibilityIdentifier("downloadVideo.nativeFeed")
                             }
                         }
@@ -1603,7 +1609,12 @@ struct NativeListTimelineBody: View {
                     .background(xListsCardInset, in: RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(xListsHairline, lineWidth: 0.5))
                 }
-            }.padding(16).padding(.top, topInset)
+            }
+            .frame(maxWidth: 760)
+            .padding(16)
+            .padding(.top, topInset)
+            .safeAreaPadding(.bottom, 16)
+            .frame(maxWidth: .infinity)
         }
         .background(Color.black)
         .refreshable { topicLists.loadTimelineFromX(for: list) }

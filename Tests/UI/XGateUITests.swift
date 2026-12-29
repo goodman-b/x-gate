@@ -5,6 +5,11 @@ final class XGateUITests: XCTestCase {
         continueAfterFailure = true
     }
 
+    override func tearDownWithError() throws {
+        XCUIDevice.shared.orientation = .portrait
+        Thread.sleep(forTimeInterval: 0.6)
+    }
+
     private func capture(_ app: XCUIApplication, name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
@@ -135,5 +140,60 @@ final class XGateUITests: XCTestCase {
         done.tap()
         XCTAssertTrue(waitFor(pillButton(in: app)), "Pill not visible after dismiss")
         capture(app, name: "07-dismissed.png")
+    }
+
+    func testLandscapeOrientationAndRotation() throws {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(waitFor(pillButton(in: app)), "Floating pill button not found")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        Thread.sleep(forTimeInterval: 1.2)
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 5), "Window not found in landscape")
+        XCTAssertGreaterThan(window.frame.width, window.frame.height, "App did not rotate into landscape (width=\(window.frame.width), height=\(window.frame.height))")
+        let landscapePill = app.buttons["openControlPlane"]
+        XCTAssertTrue(landscapePill.waitForExistence(timeout: 5), "openControlPlane not found in landscape")
+        XCTAssertTrue(landscapePill.isHittable, "openControlPlane not hittable in landscape")
+        XCTAssertTrue(window.frame.contains(landscapePill.frame), "openControlPlane frame \(landscapePill.frame) not contained in window \(window.frame)")
+        capture(app, name: "landscape-01-feed")
+
+        XCTAssertTrue(openControlPlane(app), "Control plane did not open in landscape")
+        capture(app, name: "landscape-02-live")
+
+        tapTab(app, title: "Filters")
+        capture(app, name: "landscape-03-filters")
+
+        tapTab(app, title: "Lists")
+        capture(app, name: "landscape-04-lists")
+
+        tapTab(app, title: "AI Brain")
+        capture(app, name: "landscape-05-ai-brain")
+
+        tapTab(app, title: "Digest")
+        capture(app, name: "landscape-06-digest")
+
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(waitFor(done), "Done button not found in landscape")
+        done.tap()
+        XCTAssertTrue(waitFor(pillButton(in: app)), "Pill not visible after dismiss in landscape")
+
+        XCUIDevice.shared.orientation = .landscapeRight
+        Thread.sleep(forTimeInterval: 1.0)
+        XCTAssertGreaterThan(window.frame.width, window.frame.height, "App did not rotate into landscapeRight (width=\(window.frame.width), height=\(window.frame.height))")
+        let rightPill = app.buttons["openControlPlane"]
+        XCTAssertTrue(rightPill.waitForExistence(timeout: 5), "openControlPlane not found after rotating right")
+        XCTAssertTrue(rightPill.isHittable, "openControlPlane not hittable after rotating right")
+        XCTAssertTrue(window.frame.contains(rightPill.frame), "openControlPlane frame \(rightPill.frame) not contained in window \(window.frame) after rotating right")
+        capture(app, name: "landscape-07-right-feed")
+
+        XCUIDevice.shared.orientation = .portrait
+        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertGreaterThan(window.frame.height, window.frame.width, "App did not rotate back to portrait (width=\(window.frame.width), height=\(window.frame.height))")
+        let portraitPill = app.buttons["openControlPlane"]
+        XCTAssertTrue(portraitPill.waitForExistence(timeout: 5), "openControlPlane not found after restoring portrait")
+        XCTAssertTrue(portraitPill.isHittable, "openControlPlane not hittable after restoring portrait")
+        XCTAssertTrue(window.frame.contains(portraitPill.frame), "openControlPlane frame \(portraitPill.frame) not contained in window \(window.frame) after restoring portrait")
+        capture(app, name: "landscape-08-portrait-restored")
     }
 }
