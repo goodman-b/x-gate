@@ -14,6 +14,7 @@ private struct CapsuleWidthKey: PreferenceKey {
 
 struct ContentView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var settings = FilterSettings()
     @ObservedObject private var telemetry = TelemetryStore.shared
     @StateObject private var slopBrain = SlopBrain()
@@ -173,6 +174,15 @@ struct ContentView: View {
             }
         }
         .onChange(of: homeTrigger) { _, _ in selectedPinnedListID = nil }
+        .onChange(of: scenePhase) { _, newPhase in
+            let active = (newPhase == .active)
+            slopBrain.isAppActive = active
+            if !active {
+                slopBrain.cancelActiveBatch()
+                telemetry.flushPendingWrites()
+                settings.flushDeferredCounters()
+            }
+        }
         .task {
             slopBrain.refreshAppleIntelligenceStatus()
             if listsManager.subscriptions.contains(where: { $0.enabled && $0.lastUpdated == nil }) {

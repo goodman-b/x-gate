@@ -115,6 +115,8 @@ struct XWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.activeBatchTask?.cancel()
+        coordinator.activeBatchTask = nil
         coordinator.canGoBackObservation?.invalidate()
         coordinator.canGoBackObservation = nil
         coordinator.urlObservation?.invalidate()
@@ -168,16 +170,13 @@ struct XWebView: UIViewRepresentable {
             ucc.removeAllContentRuleLists()
             if let rl = listsManager.compiledRuleList { ucc.add(rl) }
         }
-        let json = currentConfigJSON()
-        if context.coordinator.lastConfigJSON != json || context.coordinator.lastPushedRevision != listsManager.rulesRevision {
+        let pinnedKey = topicLists.localOnlyPinnedLists.map { "\($0.id):\($0.name)" }.joined(separator: ",")
+        if settings.configRevision != context.coordinator.lastConfigRevision || listsManager.rulesRevision != context.coordinator.lastPushedRevision || pinnedKey != context.coordinator.lastPinnedListsKey {
+            let json = currentConfigJSON()
+            context.coordinator.lastConfigRevision = settings.configRevision
+            context.coordinator.lastPinnedListsKey = pinnedKey
             context.coordinator.lastConfigJSON = json
             context.coordinator.lastPushedRevision = listsManager.rulesRevision
-            let js = "window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));"
-            webView.evaluateJavaScript(js) { _, _ in }
-        }
-        let pinnedKey = topicLists.localOnlyPinnedLists.map { "\($0.id):\($0.name)" }.joined(separator: ",")
-        if context.coordinator.lastPinnedListsKey != pinnedKey {
-            context.coordinator.lastPinnedListsKey = pinnedKey
             webView.evaluateJavaScript("window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));") { _, _ in }
         }
         if context.coordinator.lastSelectedPinnedListID != selectedPinnedListID {
@@ -225,7 +224,7 @@ struct XWebView: UIViewRepresentable {
         }
         if let req = topicLists.pendingSearchRequest, context.coordinator.lastDispatchedSearchId != req.id {
             context.coordinator.lastDispatchedSearchId = req.id
-            context.coordinator.runBackgroundSearch(req, configJSON: json)
+            context.coordinator.runBackgroundSearch(req, configJSON: context.coordinator.lastConfigJSON ?? currentConfigJSON())
         }
         if let hid = hidePostID {
             DispatchQueue.main.async { self.hidePostID = nil }
@@ -271,6 +270,9 @@ struct XWebView: UIViewRepresentable {
         var didInitialXListSync: Bool = false
         var dispatchedXListActionIDs: Set<String> = []
         var inFlightSearchId: String?
+        var activeBatchTask: Task<Void, Never>?
+        private var searchTimeoutTask: Task<Void, Never>?
+        var lastConfigRevision: Int = -1
         private var reportedBlockedTweetIDs: Set<String> = []
         init(settings: FilterSettings, telemetry: TelemetryStore, listsManager: FilterListsManager, topicLists: TopicListsManager, slopBrain: SlopBrain, videoDownloader: VideoDownloader, onExternalLink: @escaping (URL) -> Void,
              onActivePost: @escaping (ActivePostContext?) -> Void, onQuickBlockPost: @escaping (ActivePostContext) -> Void, onCanGoBackChange: @escaping (Bool) -> Void, onSelectPinnedList: @escaping (String?, CGFloat) -> Void = { _, _ in },
@@ -329,11 +331,13 @@ struct XWebView: UIViewRepresentable {
                 URLQueryItem(name: "f", value: req.products.contains("Latest") ? "live" : "top")
             ]
             guard let url = comps?.url else { return }
-            let config = WKWebViewConfiguration()
-            config.websiteDataStore = .default()
-            config.defaultWebpagePreferences.allowsContentJavaScript = true
+            let bgConfig = WKWebViewConfiguration()
+            bgConfig.websiteDataStore = .default()
+            bgConfig.allowsInlineMediaPlayback = false
+            bgConfig.mediaTypesRequiringUserActionForPlayback = .all
+            bgConfig.defaultWebpagePreferences.allowsContentJavaScript = true
             let osVersion = UIDevice.current.systemVersion
-            config.applicationNameForUserAgent = "Version/\(osVersion) Mobile/15E148 Safari/604.1"
+            bgConfig.applicationNameForUserAgent = "Version/\(osVersion) Mobile/15E148 Safari/604.1"
             let controller = WKUserContentController()
             let pendingDict: [String: Any] = [
                 "requestId": req.id,
@@ -350,9 +354,9 @@ struct XWebView: UIViewRepresentable {
             let handler = WeakScriptMessageHandler()
             handler.owner = self
             controller.add(handler, name: "xGate")
-            config.userContentController = controller
+            bgConfig.userContentController = controller
             let harvesterFrame = webView?.bounds ?? CGRect(x: 0, y: 0, width: 390, height: 844)
-            let harvester = WKWebView(frame: harvesterFrame, configuration: config)
+            let harvester = WKWebView(frame: harvesterFrame, configuration: bgConfig)
             harvester.alpha = 0.01
             harvester.isUserInteractionEnabled = false
             harvester.isAccessibilityElement = false
@@ -364,9 +368,17 @@ struct XWebView: UIViewRepresentable {
             }
             searchWebView = harvester
             harvester.load(URLRequest(url: url))
+            searchTimeoutTask?.cancel()
+            searchTimeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled else { return }
+                self?.stopBackgroundSearch()
+            }
         }
 
         func stopBackgroundSearch() {
+            searchTimeoutTask?.cancel()
+            searchTimeoutTask = nil
             guard let harvester = searchWebView else { return }
             harvester.stopLoading()
             harvester.configuration.userContentController.removeScriptMessageHandler(forName: "xGate")
@@ -566,8 +578,10 @@ struct XWebView: UIViewRepresentable {
                     return tweet
                 }
                 settings.ingestOrganicTweets(tweets)
-                Task { @MainActor in
+                activeBatchTask?.cancel()
+                activeBatchTask = Task { @MainActor in
                     let verdicts = await slopBrain.classifyBatch(tweets, settings: settings, telemetry: telemetry)
+                    guard !Task.isCancelled else { return }
                     if !verdicts.isEmpty { pushVerdicts(verdicts) }
                 }
             default:
@@ -584,6 +598,11 @@ struct XWebView: UIViewRepresentable {
             webView?.evaluateJavaScript("window.__xgateApplyVerdicts && window.__xgateApplyVerdicts(\(json));") { _, _ in }
         }
 
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            guard webView === self.webView else { return }
+            activeBatchTask?.cancel()
+            activeBatchTask = nil
+        }
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { reportCanGoBack() }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             reportCanGoBack()
@@ -594,6 +613,8 @@ struct XWebView: UIViewRepresentable {
             let json = settings.jsConfigJSON(extraBlockedURLs: extra.blockedURLs, extraCosmeticCSS: extra.cosmeticCSS, extraMutedHandles: extra.mutedHandles, extraMutedKeywords: extra.mutedKeywords, pinnedLists: topicLists.localOnlyPinnedLists.map { ["id": $0.id, "name": $0.name] })
             lastConfigJSON = json
             lastPushedRevision = listsManager.rulesRevision
+            lastConfigRevision = settings.configRevision
+            lastPinnedListsKey = topicLists.localOnlyPinnedLists.map { "\($0.id):\($0.name)" }.joined(separator: ",")
             webView.evaluateJavaScript("window.__xgateUpdateConfig && window.__xgateUpdateConfig(\(json));") { _, _ in }
             if !didInitialXListSync, let path = webView.url?.path, path == "/home" || path == "/" {
                 didInitialXListSync = true

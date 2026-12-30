@@ -387,48 +387,50 @@ enum KeychainStore {
 
 @MainActor
 final class FilterSettings: ObservableObject {
-    @Published var enabled: Bool = true { didSet { defaults.set(enabled, forKey: "enabled") } }
-    @Published var stripAds: Bool = true { didSet { defaults.set(stripAds, forKey: "stripAds") } }
-    @Published var stripClutter: Bool = true { didSet { defaults.set(stripClutter, forKey: "stripClutter") } }
-    @Published var stripTelemetry: Bool = true { didSet { defaults.set(stripTelemetry, forKey: "stripTelemetry") } }
-    @Published var cleanLinks: Bool = true { didSet { defaults.set(cleanLinks, forKey: "cleanLinks") } }
-    @Published var defaultFollowing: Bool = false { didSet { defaults.set(defaultFollowing, forKey: "defaultFollowing") } }
-    @Published var chronologicalFollowing: Bool = true { didSet { defaults.set(chronologicalFollowing, forKey: "chronologicalFollowing") } }
-    @Published var hideReposts: Bool = false { didSet { defaults.set(hideReposts, forKey: "hideReposts") } }
-    @Published var hideQuotes: Bool = false { didSet { defaults.set(hideQuotes, forKey: "hideQuotes") } }
-    @Published var hideReplies: Bool = false { didSet { defaults.set(hideReplies, forKey: "hideReplies") } }
-    @Published var hideBlueCheckReplies: Bool = false { didSet { defaults.set(hideBlueCheckReplies, forKey: "hideBlueCheckReplies") } }
-    @Published var hideParodyAccounts: Bool = true { didSet { defaults.set(hideParodyAccounts, forKey: "hideParodyAccounts") } }
-    @Published var hideVanityMetrics: Bool = false { didSet { defaults.set(hideVanityMetrics, forKey: "hideVanityMetrics") } }
-    @Published var hideGrokAndPremium: Bool = true { didSet { defaults.set(hideGrokAndPremium, forKey: "hideGrokAndPremium") } }
-    @Published var heuristicSlopEnabled: Bool = true { didSet { defaults.set(heuristicSlopEnabled, forKey: "heuristicSlopEnabled") } }
-    @Published var heuristicSlopThreshold: Double = 60 { didSet { defaults.set(heuristicSlopThreshold, forKey: "heuristicSlopThreshold") } }
-    @Published var slopAction: SlopAction = .collapse { didSet { defaults.set(slopAction.rawValue, forKey: "slopAction") } }
+    @Published var enabled: Bool = true { didSet { defaults.set(enabled, forKey: "enabled"); bumpConfigRevision() } }
+    @Published var stripAds: Bool = true { didSet { defaults.set(stripAds, forKey: "stripAds"); bumpConfigRevision() } }
+    @Published var stripClutter: Bool = true { didSet { defaults.set(stripClutter, forKey: "stripClutter"); bumpConfigRevision() } }
+    @Published var stripTelemetry: Bool = true { didSet { defaults.set(stripTelemetry, forKey: "stripTelemetry"); bumpConfigRevision() } }
+    @Published var cleanLinks: Bool = true { didSet { defaults.set(cleanLinks, forKey: "cleanLinks"); bumpConfigRevision() } }
+    @Published var defaultFollowing: Bool = false { didSet { defaults.set(defaultFollowing, forKey: "defaultFollowing"); bumpConfigRevision() } }
+    @Published var chronologicalFollowing: Bool = true { didSet { defaults.set(chronologicalFollowing, forKey: "chronologicalFollowing"); bumpConfigRevision() } }
+    @Published var hideReposts: Bool = false { didSet { defaults.set(hideReposts, forKey: "hideReposts"); bumpConfigRevision() } }
+    @Published var hideQuotes: Bool = false { didSet { defaults.set(hideQuotes, forKey: "hideQuotes"); bumpConfigRevision() } }
+    @Published var hideReplies: Bool = false { didSet { defaults.set(hideReplies, forKey: "hideReplies"); bumpConfigRevision() } }
+    @Published var hideBlueCheckReplies: Bool = false { didSet { defaults.set(hideBlueCheckReplies, forKey: "hideBlueCheckReplies"); bumpConfigRevision() } }
+    @Published var hideParodyAccounts: Bool = true { didSet { defaults.set(hideParodyAccounts, forKey: "hideParodyAccounts"); bumpConfigRevision() } }
+    @Published var hideVanityMetrics: Bool = false { didSet { defaults.set(hideVanityMetrics, forKey: "hideVanityMetrics"); bumpConfigRevision() } }
+    @Published var hideGrokAndPremium: Bool = true { didSet { defaults.set(hideGrokAndPremium, forKey: "hideGrokAndPremium"); bumpConfigRevision() } }
+    @Published var heuristicSlopEnabled: Bool = true { didSet { defaults.set(heuristicSlopEnabled, forKey: "heuristicSlopEnabled"); bumpConfigRevision() } }
+    @Published var heuristicSlopThreshold: Double = 60 { didSet { defaults.set(heuristicSlopThreshold, forKey: "heuristicSlopThreshold"); bumpConfigRevision() } }
+    @Published var slopAction: SlopAction = .collapse { didSet { defaults.set(slopAction.rawValue, forKey: "slopAction"); bumpConfigRevision() } }
     @Published var mutedRules: [MuteRule] = [] {
         didSet {
+            bumpConfigRevision()
             if let data = try? JSONEncoder().encode(mutedRules) {
                 defaults.set(data, forKey: "mutedRules")
             }
         }
     }
-    @Published var mutedKeywordsText: String = "" { didSet { defaults.set(mutedKeywordsText, forKey: "mutedKeywordsText") } }
-    @Published var mutedHandlesText: String = "" { didSet { defaults.set(mutedHandlesText, forKey: "mutedHandlesText") } }
-    @Published var vipHandlesText: String = "" { didSet { defaults.set(vipHandlesText, forKey: "vipHandlesText") } }
-    @Published var aiEngine: AIEngineMode = .auto { didSet { defaults.set(aiEngine.rawValue, forKey: "aiEngine") } }
-    @Published var fleetJudgeURL: String = "" { didSet { defaults.set(fleetJudgeURL, forKey: "fleetJudgeURL") } }
-    @Published var judgeProvider: JudgeProviderPreset = .custom { didSet { defaults.set(judgeProvider.rawValue, forKey: "judgeProvider") } }
-    @Published var judgeModel: String = "" { didSet { defaults.set(judgeModel, forKey: "judgeModel") } }
-    @Published var judgeAPIKey: String = "" { didSet { guard !isLoading else { return }; if judgeAPIKey.isEmpty { KeychainStore.delete(key: "judgeAPIKey") } else { KeychainStore.save(key: "judgeAPIKey", value: judgeAPIKey) } } }
-    @Published var byoProvider: BYOProviderPreset = .local { didSet { defaults.set(byoProvider.rawValue, forKey: "byoProvider") } }
-    @Published var byoBaseURL: String = "" { didSet { defaults.set(byoBaseURL, forKey: "byoBaseURL") } }
-    @Published var byoModel: String = "" { didSet { defaults.set(byoModel, forKey: "byoModel") } }
-    @Published var byoAPIKey: String = "" { didSet { guard !isLoading else { return }; if byoAPIKey.isEmpty { KeychainStore.delete(key: "byoAPIKey") } else { KeychainStore.save(key: "byoAPIKey", value: byoAPIKey) } } }
-    @Published var telemetryEnabled: Bool = true { didSet { defaults.set(telemetryEnabled, forKey: "telemetryEnabled") } }
-    @Published var telemetryIncludeSnippets: Bool = true { didSet { defaults.set(telemetryIncludeSnippets, forKey: "telemetryIncludeSnippets") } }
-    @Published var telemetryAutoSync: Bool = false { didSet { defaults.set(telemetryAutoSync, forKey: "telemetryAutoSync") } }
-    @Published var telemetryEndpointURL: String = "" { didSet { defaults.set(telemetryEndpointURL, forKey: "telemetryEndpointURL") } }
-    @Published var telemetryUser: String = "" { didSet { defaults.set(telemetryUser, forKey: "telemetryUser") } }
+    @Published var mutedKeywordsText: String = "" { didSet { defaults.set(mutedKeywordsText, forKey: "mutedKeywordsText"); bumpConfigRevision() } }
+    @Published var mutedHandlesText: String = "" { didSet { defaults.set(mutedHandlesText, forKey: "mutedHandlesText"); bumpConfigRevision() } }
+    @Published var vipHandlesText: String = "" { didSet { defaults.set(vipHandlesText, forKey: "vipHandlesText"); bumpConfigRevision() } }
+    @Published var aiEngine: AIEngineMode = .auto { didSet { defaults.set(aiEngine.rawValue, forKey: "aiEngine"); bumpConfigRevision() } }
+    @Published var fleetJudgeURL: String = "" { didSet { defaults.set(fleetJudgeURL, forKey: "fleetJudgeURL"); bumpConfigRevision() } }
+    @Published var judgeProvider: JudgeProviderPreset = .custom { didSet { defaults.set(judgeProvider.rawValue, forKey: "judgeProvider"); bumpConfigRevision() } }
+    @Published var judgeModel: String = "" { didSet { defaults.set(judgeModel, forKey: "judgeModel"); bumpConfigRevision() } }
+    @Published var judgeAPIKey: String = "" { didSet { bumpConfigRevision(); guard !isLoading else { return }; if judgeAPIKey.isEmpty { KeychainStore.delete(key: "judgeAPIKey") } else { KeychainStore.save(key: "judgeAPIKey", value: judgeAPIKey) } } }
+    @Published var byoProvider: BYOProviderPreset = .local { didSet { defaults.set(byoProvider.rawValue, forKey: "byoProvider"); bumpConfigRevision() } }
+    @Published var byoBaseURL: String = "" { didSet { defaults.set(byoBaseURL, forKey: "byoBaseURL"); bumpConfigRevision() } }
+    @Published var byoModel: String = "" { didSet { defaults.set(byoModel, forKey: "byoModel"); bumpConfigRevision() } }
+    @Published var byoAPIKey: String = "" { didSet { bumpConfigRevision(); guard !isLoading else { return }; if byoAPIKey.isEmpty { KeychainStore.delete(key: "byoAPIKey") } else { KeychainStore.save(key: "byoAPIKey", value: byoAPIKey) } } }
+    @Published var telemetryEnabled: Bool = true { didSet { defaults.set(telemetryEnabled, forKey: "telemetryEnabled"); bumpConfigRevision() } }
+    @Published var telemetryIncludeSnippets: Bool = true { didSet { defaults.set(telemetryIncludeSnippets, forKey: "telemetryIncludeSnippets"); bumpConfigRevision() } }
+    @Published var telemetryAutoSync: Bool = false { didSet { defaults.set(telemetryAutoSync, forKey: "telemetryAutoSync"); bumpConfigRevision() } }
+    @Published var telemetryEndpointURL: String = "" { didSet { defaults.set(telemetryEndpointURL, forKey: "telemetryEndpointURL"); bumpConfigRevision() } }
+    @Published var telemetryUser: String = "" { didSet { defaults.set(telemetryUser, forKey: "telemetryUser"); bumpConfigRevision() } }
     @Published var telemetrySecret: String = "" { didSet {
+        bumpConfigRevision()
         guard !isLoading else { return }
         if telemetrySecret.isEmpty {
             KeychainStore.delete(key: "telemetrySecret")
@@ -436,23 +438,34 @@ final class FilterSettings: ObservableObject {
             KeychainStore.save(key: "telemetrySecret", value: telemetrySecret)
         }
     } }
-    @Published var aiSlopPrompt: String = "Flag engagement bait, free-AI/giveaway spam, reply-for-DM funnels, fan/parody farms, crypto grift, and vague hypebait. Keep deep technical posts, engineering, hardware, and real news." { didSet { defaults.set(aiSlopPrompt, forKey: "aiSlopPrompt") } }
-    @Published var aiSlopThreshold: Double = 0.75 { didSet { defaults.set(aiSlopThreshold, forKey: "aiSlopThreshold") } }
-    @Published var curatorTopicsText: String = "AI & Infra, Tech & Hardware, Markets & News, Worth Reading" { didSet { defaults.set(curatorTopicsText, forKey: "curatorTopicsText") } }
-    @Published var hiddenTweetIds: [String] = [] { didSet { defaults.set(hiddenTweetIds, forKey: "xgate.hiddenTweetIds") } }
-    @Published var showInFeedQuickBlock: Bool = true { didSet { defaults.set(showInFeedQuickBlock, forKey: "xgate.showInFeedQuickBlock") } }
-    @Published var videoQuality: VideoQualityPreference = .highest { didSet { defaults.set(videoQuality.rawValue, forKey: "videoQuality") } }
-    @Published var showVideoDownloadButton: Bool = true { didSet { defaults.set(showVideoDownloadButton, forKey: "showVideoDownloadButton") } }
+    @Published var aiSlopPrompt: String = "Flag engagement bait, free-AI/giveaway spam, reply-for-DM funnels, fan/parody farms, crypto grift, and vague hypebait. Keep deep technical posts, engineering, hardware, and real news." { didSet { defaults.set(aiSlopPrompt, forKey: "aiSlopPrompt"); bumpConfigRevision() } }
+    @Published var aiSlopThreshold: Double = 0.75 { didSet { defaults.set(aiSlopThreshold, forKey: "aiSlopThreshold"); bumpConfigRevision() } }
+    @Published var curatorTopicsText: String = "AI & Infra, Tech & Hardware, Markets & News, Worth Reading" { didSet { defaults.set(curatorTopicsText, forKey: "curatorTopicsText"); bumpConfigRevision() } }
+    @Published var hiddenTweetIds: [String] = [] { didSet { defaults.set(hiddenTweetIds, forKey: "xgate.hiddenTweetIds"); bumpConfigRevision() } }
+    @Published var showInFeedQuickBlock: Bool = true { didSet { defaults.set(showInFeedQuickBlock, forKey: "xgate.showInFeedQuickBlock"); bumpConfigRevision() } }
+    @Published var videoQuality: VideoQualityPreference = .auto { didSet { defaults.set(videoQuality.rawValue, forKey: "videoQuality"); bumpConfigRevision() } }
+    @Published var showVideoDownloadButton: Bool = true { didSet { defaults.set(showVideoDownloadButton, forKey: "showVideoDownloadButton"); bumpConfigRevision() } }
 
-    @Published var activePreset: FilterPreset?
+    @Published var activePreset: FilterPreset? { didSet { bumpConfigRevision() } }
     @Published var adsBlocked = 0
     @Published var clutterBlocked = 0
     @Published var slopBlocked = 0
     @Published var aiSlopBlocked = 0
     @Published var trackersBlocked = 0
-    @Published var lifetimeTotalBlocked: Int = 0 { didSet { defaults.set(lifetimeTotalBlocked, forKey: "lifetimeTotalBlocked") } }
+    @Published var lifetimeTotalBlocked: Int = 0 {
+        didSet {
+            guard !isLoading else { return }
+            scheduleDeferredLifetimeFlush()
+        }
+    }
     @Published var recentEvents: [BlockedEvent] = []
     @Published var feedBuffer: [OrganicTweet] = []
+
+    // Monotonic config revision: bumped only by filter/JS config didSets
+    // (not counters, recentEvents, or feedBuffer). Deliberately not
+    // @Published so bumps do not trigger extra SwiftUI redraws.
+    var configRevision: Int = 0
+    private var lifetimeFlushWorkItem: DispatchWorkItem?
 
     private let defaults = UserDefaults.standard
     private var isLoading: Bool = false
@@ -521,10 +534,32 @@ final class FilterSettings: ObservableObject {
         hiddenTweetIds = Array((defaults.stringArray(forKey: "xgate.hiddenTweetIds") ?? []).prefix(500))
         showInFeedQuickBlock = defaults.object(forKey: "xgate.showInFeedQuickBlock") as? Bool ?? true
         if let raw = defaults.string(forKey: "videoQuality") {
-            videoQuality = VideoQualityPreference(rawValue: raw) ?? .highest
+            videoQuality = VideoQualityPreference(rawValue: raw) ?? .auto
         }
         showVideoDownloadButton = defaults.object(forKey: "showVideoDownloadButton") as? Bool ?? true
         lifetimeTotalBlocked = defaults.integer(forKey: "lifetimeTotalBlocked")
+    }
+
+    private func bumpConfigRevision() {
+        guard !isLoading else { return }
+        configRevision += 1
+    }
+
+    private func scheduleDeferredLifetimeFlush() {
+        lifetimeFlushWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.flushDeferredCounters()
+        }
+        lifetimeFlushWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+    }
+
+    /// Immediately persists `lifetimeTotalBlocked`, cancelling any
+    /// pending 5-second debounced flush scheduled by its didSet.
+    func flushDeferredCounters() {
+        lifetimeFlushWorkItem?.cancel()
+        lifetimeFlushWorkItem = nil
+        defaults.set(lifetimeTotalBlocked, forKey: "lifetimeTotalBlocked")
     }
 
     var totalBlocked: Int {
@@ -648,10 +683,19 @@ final class FilterSettings: ObservableObject {
     }
 
     func ingestOrganicTweets(_ tweets: [OrganicTweet]) {
-        for tweet in tweets {
-            feedBuffer.removeAll { $0.id == tweet.id }
-            feedBuffer.append(tweet)
+        guard !tweets.isEmpty else { return }
+        // O(n): drop existing entries for any incoming id in one pass,
+        // then dedupe incoming by last occurrence (reversed scan) so
+        // duplicates within the batch also keep the latest copy.
+        let incomingIDs = Set(tweets.map(\.id))
+        feedBuffer.removeAll { incomingIDs.contains($0.id) }
+        var seen = Set<String>()
+        var deduped: [OrganicTweet] = []
+        deduped.reserveCapacity(tweets.count)
+        for tweet in tweets.reversed() where seen.insert(tweet.id).inserted {
+            deduped.append(tweet)
         }
+        feedBuffer.append(contentsOf: deduped.reversed())
         if feedBuffer.count > 150 {
             feedBuffer = Array(feedBuffer.suffix(150))
         }

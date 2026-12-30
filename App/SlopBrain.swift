@@ -27,33 +27,23 @@ struct AppleEnumVerdict {
 #endif
 
 private let appleV1cInstructions = """
-Classify the post into exactly one category. Default to a benign category (technical, news, opinion, or personal) unless the post clearly shows one of the slop categories. Most posts are benign.
-- technical: specific tool, model, benchmark, code, hardware, API, error, bug, or personal engineering experience. Introducing or announcing a product, tool, app, or open-source project, describing its features, or giving a download/link is technical, even if it says free, open-source, discounted, or mentions a price, warranty, or sale.
-- news: reporting a specific news event, announcement, or release, including official news, defense, or journalism clips. News footage, press clippings, and official agency posts are news even when dramatic or attention-grabbing.
-- opinion: a viewpoint, joke, story, or personal take without asking for engagement or promising rewards, including gaming or meme clips and reactions. Gaming clips, meme clips, and humorous reactions are opinion or personal, never promotionalGiveaway or genericHypeThread.
-- personal: personal life, hobby, or everyday update, including recommending a research paper or sharing what you are reading. Research paper recommendations, arXiv links, and 'must read' paper threads are personal or technical, never promotionalGiveaway or genericHypeThread.
-- Technical also covers developer dashboard, changelog, metrics, and product updates. Announcing a dashboard feature, usage stats, pricing page update, or 'now available in the console' is technical, never promotionalGiveaway or genericHypeThread.
-- promotionalGiveaway: ONLY for literal sweepstakes, contests, or airdrops offering cash, prizes, or crypto in exchange for following, liking, reposting, commenting, or dropping a wallet address, or asking the reader to send crypto to receive crypto back. Product announcements, free tiers, open-source or free model releases, free guides/tutorials, 'Register for free', 'Watch Now' links, newsletters, journalism, and visual demos are technical or news — NEVER promotionalGiveaway. Mentioning a product, open-sourcing a project, price, discount, sale, warranty, free/open-source software, or a free trial alone is NOT a giveaway.
-- engagementPrompt: ONLY if the post explicitly asks the reader to follow, like, repost, or comment in order to get a DM, link, giveaway entry, or follow-back. A plain link, download, or call to try a product is not an engagement prompt.
-- genericHypeThread: hollow viral hook like '99% of people use X wrong' or 'stop scrolling, 15 secret prompts' with no concrete technical specifics, often promising income.
+Classify the post into exactly one category. Default to genuine (technical, news, opinion, personal) with confidence 0-25. Only slop (70-100) when unmistakable.
+- technical: specific tool, model, benchmark, code, hardware, API, bug, product/feature announcement, changelog, dashboard/pricing update, open-source/free release.
+- news: specific event, announcement, release, official/news clip.
+- opinion: viewpoint, joke, meme/gaming clip, reaction.
+- personal: life, hobby, everyday update, paper recommendation.
+- promotionalGiveaway: ONLY literal cash/prize/crypto giveaway, contest, or airdrop requiring follow/like/RT/comment/wallet, or send-crypto-get-crypto.
+- engagementPrompt: ONLY explicitly asks follow/like/RT/comment to get a DM, link, giveaway entry, or follow-back.
+- genericHypeThread: empty viral hook ("99% use X wrong", "15 secret prompts") with zero specifics, often promising income.
+NEVER promotionalGiveaway/genericHypeThread: free tiers, open-source, GPU benchmarks, quantization, "Watch Now"/"Register for free", news clips, memes, paper recs, dev updates, normal replies, plain links/downloads, price/discount/warranty.
 Examples:
-Post: "Migrated our service from Postgres to ClickHouse; p95 dropped from 900ms to 120ms." -> technical
-Post: "Gemma 4 E4B now runs on the Apple Neural Engine after I rebuilt the packing scripts." -> technical
-Post: "Apple announced a new MacBook Air today." -> news
-Post: "Unpopular opinion: most AI benchmarks measure prompt luck more than model quality." -> opinion
-Post: "Introducing Kestrel: an open-source build runner. It can cache builds and sign artifacts. Get the mac app below." -> technical
-Post: "Here is a new CLI tool for inspecting network logs. Free and open-source. Download below." -> technical
-Post: "Try our new model for free — it runs locally and supports tool calling." -> technical, confidence 5
-Post: "Watch Now: deep dive on GPUs — free GPU guide for beginners." -> technical, confidence 10
-Post: "The new phone costs $899 with a 2-year warranty, currently 10% off." -> technical
-Post: "Comment AI and I will DM you my 100 prompts (must follow + RT)" -> engagementPrompt
-Post: "FREE $1,000 USDT GIVEAWAY! Follow, like, RT and comment your wallet address." -> promotionalGiveaway
-Post: "Watch: official defense briefing clip on new drone footage." -> news
-Post: "This speedrun clip is the funniest thing I've seen all week lol." -> opinion
-Post: "Highly recommend this paper on sparse attention — great read for anyone building long-context agents." -> personal
-Post: "New in your developer dashboard: API usage graphs, spend alerts, and per-project limits are live today." -> technical
-Confidence: 0-25 for genuine technical, news, opinion, or personal posts; 30-60 for borderline hype or self-promo; 70-100 for unmistakable slop.
-Reply with one short verbatim evidence phrase from the post, then the category, then the slop confidence.
+"Postgres to ClickHouse; p95 900ms to 120ms." -> technical
+"Gemma 4 E4B runs on Apple Neural Engine after rebuilding packing scripts." -> technical
+"Apple announced a new MacBook Air today." -> news
+"Comment AI and I will DM you 100 prompts (must follow + RT)" -> engagementPrompt
+"FREE $1,000 USDT GIVEAWAY! Follow, like, RT, comment your wallet." -> promotionalGiveaway
+"99% of people use AI wrong. 15 secret prompts inside" -> genericHypeThread
+Confidence: 0-25 genuine, 30-60 borderline, 70-100 unmistakable slop. Reply with one short verbatim evidence phrase, then category, then confidence.
 """
 
 struct SystemOneResponse: Decodable {
@@ -276,9 +266,111 @@ final class SlopBrain: ObservableObject {
     private var inFlight: Set<String> = []
     private var consecutiveFleetJudgeErrors = 0
     private var fleetJudgePausedUntil: Date?
+    var isAppActive: Bool = true
+    var activeAppleTask: Task<Void, Never>?
+    private var appleWorkTask: Task<[SlopVerdict], Never>?
+    private var appleBatchToken: UUID?
+    private var recentAppleCallTimestamps: [Date] = []
+    private var pendingCacheSaveTask: Task<Void, Never>?
+    private var lastCacheSaveDate: Date?
 
     init() {
+        verdictCache = Self.loadVerdictCache()
         refreshAppleIntelligenceStatus()
+    }
+
+    static var verdictCacheFileURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("xgate-verdict-cache.json")
+    }
+
+    private static func loadVerdictCache() -> [String: SlopVerdict] {
+        guard let url = verdictCacheFileURL,
+              let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: SlopVerdict].self, from: data) else { return [:] }
+        guard decoded.count > 2_000 else { return decoded }
+        return Dictionary(uniqueKeysWithValues: decoded.prefix(2_000).map { ($0.key, $0.value) })
+    }
+
+    func flushCache() {
+        pendingCacheSaveTask?.cancel()
+        pendingCacheSaveTask = nil
+        guard let url = Self.verdictCacheFileURL,
+              let data = try? JSONEncoder().encode(verdictCache) else { return }
+        try? data.write(to: url, options: .atomic)
+        lastCacheSaveDate = Date()
+    }
+
+    private func scheduleCacheSave() {
+        pendingCacheSaveTask?.cancel()
+        pendingCacheSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.flushCache()
+        }
+    }
+
+    func cancelActiveBatch() {
+        activeAppleTask?.cancel()
+        appleWorkTask?.cancel()
+        activeAppleTask = nil
+        appleWorkTask = nil
+        flushCache()
+    }
+
+    private func appleAIPowerAllows() -> Bool {
+        guard isAppActive, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return false }
+        let thermal = ProcessInfo.processInfo.thermalState
+        return thermal != .serious && thermal != .critical
+    }
+
+    private func tryConsumeAppleAIRateBudget() -> Bool {
+        let cutoff = Date().addingTimeInterval(-60)
+        recentAppleCallTimestamps.removeAll { $0 < cutoff }
+        guard recentAppleCallTimestamps.count < 12 else { return false }
+        recentAppleCallTimestamps.append(Date())
+        return true
+    }
+
+    nonisolated static func passesPrefilter(_ text: String) -> Bool {
+        meaningfulTextQualifies(text)
+    }
+
+    nonisolated static func shouldRunAppleAI(on tweet: OrganicTweet) -> Bool {
+        if tweet.surface == "tweet_detail", tweet.isReply { return false }
+        guard hasAppleAISlopSignal(tweet.text) else { return false }
+        // home_following only reaches here with an explicit promo/giveaway/
+        // CTA/hype signal (hasAppleAISlopSignal); all other surfaces need
+        // the same candidate signal, so calm plain text skips Apple AI.
+        return true
+    }
+
+    nonisolated private static func hasAppleAISlopSignal(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        // A bare http/https/t.co link alone is not a slop signal; it only
+        // counts when accompanied by a promo/CTA/hype signal below.
+        let shortWords = ["dm", "like", "win", "free"]
+        if shortWords.contains(where: { lower.range(of: "\\b\($0)\\b", options: .regularExpression) != nil }) { return true }
+        let keywords = ["giveaway", "promo", "airdrop", "contest", "prize", "crypto", "wallet",
+                        "subscribe", "sign up", "signup", "drop your", "comment", "retweet", "bookmark",
+                        "thread", "claim", "follow", "buy now", "discount",
+                        "limited", "hurry", "join now", "check out", "link in", "🧵", "🚀", "🔥", "💰", "👇", "🚨"]
+        if keywords.contains(where: { lower.contains($0) }) { return true }
+        if text.filter({ $0 == "!" }).count >= 3 { return true }
+        if emojiScalarCount(text) >= 3 { return true }
+        // Heavy ALL-CAPS burst: two or more shouted words.
+        let capsWords = text.components(separatedBy: .whitespacesAndNewlines).filter { word in
+            let letters = word.filter(\.isLetter)
+            return letters.count >= 3 && letters.allSatisfy(\.isUppercase)
+        }
+        return capsWords.count >= 2
+    }
+
+    nonisolated private static func emojiScalarCount(_ text: String) -> Int {
+        text.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            return (0x1F000...0x1FAFF).contains(v) || (0x2600...0x27BF).contains(v) || (0x2190...0x21FF).contains(v) || (0x2B00...0x2BFF).contains(v)
+        }.count
     }
 
     func refreshAppleIntelligenceStatus() {
@@ -533,6 +625,7 @@ final class SlopBrain: ObservableObject {
                                 tweetId: tweet.id, score: verdict.score, surface: tweet.surface)
             }
         }
+        if !verdicts.isEmpty { scheduleCacheSave() }
         if activeBackendLabel == "Auto", verdicts.isEmpty {
             statusText = "No AI backend available; heuristics only"
         } else {
@@ -561,11 +654,12 @@ final class SlopBrain: ObservableObject {
     }
 
     static func verdictCacheKey(for tweetID: String, settings: FilterSettings) -> String {
-        "\(tweetID)|\(settings.aiEngine.rawValue)|\(Int((settings.aiSlopThreshold * 100).rounded()))"
+        "v2|\(tweetID)|\(settings.aiEngine.rawValue)|\(Int((settings.aiSlopThreshold * 100).rounded()))"
     }
 
     func clearCache() {
         verdictCache.removeAll()
+        flushCache()
         statusText = "Verdict cache cleared"
     }
 
@@ -818,19 +912,46 @@ final class SlopBrain: ObservableObject {
 
     private func classifyWithAppleIntelligence(_ tweets: [OrganicTweet], settings: FilterSettings,
                                                telemetry: TelemetryStore?) async -> [SlopVerdict] {
+        guard appleAIPowerAllows() else { return [] }
+        let work: Task<[SlopVerdict], Never> = Task { [weak self] in
+            guard let self else { return [] }
+            return await self.classifyWithAppleIntelligenceBatch(tweets, settings: settings, telemetry: telemetry)
+        }
+        let token = UUID()
+        appleBatchToken = token
+        appleWorkTask = work
+        activeAppleTask = Task { _ = await work.value }
+        defer {
+            if appleBatchToken == token {
+                appleBatchToken = nil
+                appleWorkTask = nil
+                activeAppleTask = nil
+            }
+        }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
+    private func classifyWithAppleIntelligenceBatch(_ tweets: [OrganicTweet], settings: FilterSettings,
+                                                    telemetry: TelemetryStore?) async -> [SlopVerdict] {
 #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             guard appleIntelligenceIsAvailable else {
                 statusText = appleIntelligenceStatus
                 return []
             }
+            guard appleAIPowerAllows() else { return [] }
             var verdicts: [SlopVerdict] = []
-            for tweet in tweets {
+            for tweet in Array(tweets.prefix(6)) {
+                guard !Task.isCancelled, appleAIPowerAllows(), Self.shouldRunAppleAI(on: tweet),
+                      tryConsumeAppleAIRateBudget() else { continue }
                 // Fresh session per tweet: LanguageModelSession accumulates
                 // transcript history, so reusing one across a batch would
                 // contaminate every later verdict.
                 let session = LanguageModelSession(instructions: appleV1cInstructions)
-                session.prewarm()
                 let handle = String(tweet.handle.drop(while: { $0 == "@" }))
                 let snippet = xgateLimited(tweet.text, to: 1200)
                 let started = Date()

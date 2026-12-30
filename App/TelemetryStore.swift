@@ -78,6 +78,10 @@ final class TelemetryStore: ObservableObject {
     private let defaults = UserDefaults.standard
     private let fileManager = FileManager.default
     private var events: [TelemetryEvent] = []
+    private var eventsLoaded: Bool = false
+    private var pendingDiskLines: [String] = []
+    private var diskFlushWorkItem: DispatchWorkItem?
+    private let diskFlushQueue = DispatchQueue(label: "app.xtrmntr.telemetry.disk", qos: .utility)
     private var syncedLineCount: Int = 0
     private var lastSyncedTs: Date?
     private var generation: Int = 0
@@ -100,20 +104,13 @@ final class TelemetryStore: ObservableObject {
             lastSyncAt = lastSyncedTs
         }
         ensureDirectoryExists()
-        loadEvents()
-        if events.count > Self.trimThreshold {
-            trimOldestHalf()
-        }
-        syncedLineCount = min(syncedLineCount, events.count)
-        refreshCounts()
+        ensureEventsLoaded()
     }
 
     func log(_ event: TelemetryEvent, settings: FilterSettings) {
-        guard settings.telemetryEnabled, let fileURL else { return }
+        guard settings.telemetryEnabled, fileURL != nil else { return }
+        ensureEventsLoaded()
         ensureDirectoryExists()
-        if !fileManager.fileExists(atPath: fileURL.path) {
-            fileManager.createFile(atPath: fileURL.path, contents: nil)
-        }
 
         var storedEvent = event
         storedEvent.score = storedEvent.score.isFinite ? storedEvent.score : 0
@@ -123,26 +120,18 @@ final class TelemetryStore: ObservableObject {
         } else {
             storedEvent.snippet = String(storedEvent.snippet.prefix(240))
         }
-        guard let line = encodedLine(storedEvent) else { return }
+        guard let line = encodedLine(storedEvent),
+              let lineString = String(data: line, encoding: .utf8) else { return }
 
+        // In-memory only: summary/counts below are recomputed synchronously
+        // from `events` (no disk read), so tests reading `summary` right
+        // after log() see exact values. Disk write is debounced.
         events.append(storedEvent)
+        pendingDiskLines.append(lineString)
         if events.count > Self.trimThreshold {
             trimOldestHalf()
-        } else if let handle = try? FileHandle(forWritingTo: fileURL) {
-            defer { try? handle.close() }
-            do {
-                try handle.seekToEnd()
-                try handle.write(contentsOf: line)
-            } catch {
-                events.removeLast()
-                return
-            }
-        } else if !fileManager.fileExists(atPath: fileURL.path),
-                  (try? line.write(to: fileURL, options: .atomic)) != nil {
-            // Atomic write only for a not-yet-existing file; never truncate existing rows.
         } else {
-            events.removeLast()
-            return
+            scheduleDiskFlush()
         }
 
         refreshCounts()
@@ -158,13 +147,75 @@ final class TelemetryStore: ObservableObject {
         }
     }
 
+    /// Synchronously drains `pendingDiskLines` to the JSONL file in one
+    /// single FileHandle open/write/close. Safe to call when empty.
+    func flushPendingWrites() {
+        diskFlushWorkItem?.cancel()
+        diskFlushWorkItem = nil
+        guard !pendingDiskLines.isEmpty, let fileURL else { return }
+        let lines = pendingDiskLines
+        pendingDiskLines.removeAll(keepingCapacity: true)
+        ensureDirectoryExists()
+        if !fileManager.fileExists(atPath: fileURL.path) {
+            fileManager.createFile(atPath: fileURL.path, contents: nil)
+        }
+        guard let handle = try? FileHandle(forWritingTo: fileURL) else {
+            pendingDiskLines = lines + pendingDiskLines
+            return
+        }
+        defer { try? handle.close() }
+        do {
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(lines.joined().utf8))
+        } catch {
+            pendingDiskLines = lines + pendingDiskLines
+        }
+    }
+
+    private func scheduleDiskFlush() {
+        diskFlushWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in self.flushPendingWrites() }
+        }
+        diskFlushWorkItem = work
+        diskFlushQueue.asyncAfter(deadline: .now() + 5, execute: work)
+    }
+
+    private func ensureEventsLoaded() {
+        guard !eventsLoaded else { return }
+        eventsLoaded = true
+        loadEvents()
+        if events.count > Self.trimThreshold {
+            trimOldestHalf()
+        }
+        syncedLineCount = min(syncedLineCount, events.count)
+        refreshCounts()
+    }
+
+    /// All in-memory events (lazy-loaded on first call). Alias kept for
+    /// callers/tests that expect the full list rather than the 500-cap.
+    func allEvents() -> [TelemetryEvent] {
+        ensureEventsLoaded()
+        flushPendingWrites()
+        return events
+    }
+
     /// Last 500 persisted events (loaded from disk into memory at init / appended
     /// by `log`), without mutating sync state (`syncedLineCount`, watermarks, counts).
     func allEventsSnapshot() -> [TelemetryEvent] {
-        Array(events.suffix(500))
+        ensureEventsLoaded()
+        flushPendingWrites()
+        return Array(events.suffix(500))
     }
 
+    func exportJSON() -> URL? { exportPortableJSONFile() }
+
+    func exportJSONL() -> URL? { exportJSONLFile() }
+
     func exportJSONLFile() -> URL? {
+        ensureEventsLoaded()
+        flushPendingWrites()
         let url = fileManager.temporaryDirectory.appendingPathComponent("XGate-telemetry.jsonl")
         let data = events.reduce(into: Data()) { partial, event in
             guard let line = encodedLine(event) else { return }
@@ -175,6 +226,8 @@ final class TelemetryStore: ObservableObject {
     }
 
     func exportPortableJSONFile() -> URL? {
+        ensureEventsLoaded()
+        flushPendingWrites()
         struct PortableDump: Encodable {
             let exported_at: String
             let device: String
@@ -199,6 +252,8 @@ final class TelemetryStore: ObservableObject {
     }
 
     func syncNow(settings: FilterSettings) async -> String {
+        ensureEventsLoaded()
+        flushPendingWrites()
         guard !isSyncing else {
             lastSyncStatus = "Sync already in progress"
             return lastSyncStatus
@@ -343,6 +398,11 @@ final class TelemetryStore: ObservableObject {
     }
 
     func clearLocalLog() {
+        ensureEventsLoaded()
+        flushPendingWrites()
+        diskFlushWorkItem?.cancel()
+        diskFlushWorkItem = nil
+        pendingDiskLines.removeAll()
         generation += 1
         events.removeAll()
         syncedLineCount = 0
@@ -461,6 +521,11 @@ final class TelemetryStore: ObservableObject {
         let newSynced = max(0, syncedLineCount - removedCount)
         generation += 1
         if writeAllEvents() {
+            // writeAllEvents rewrote the whole file from `events`,
+            // so any buffered lines are already on disk.
+            diskFlushWorkItem?.cancel()
+            diskFlushWorkItem = nil
+            pendingDiskLines.removeAll()
             syncedLineCount = newSynced
             persistWatermark()
         }

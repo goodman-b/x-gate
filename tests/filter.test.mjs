@@ -689,6 +689,25 @@ test("videoQuality auto leaves variants untouched including m3u8", () => {
   assert.equal(allVariants(r.filtered).length, 4);
   assert.ok(allVariants(r.filtered).some((v) => v.url.endsWith(".m3u8")));
 });
+test("DEFAULT_CONFIG.videoQuality is 'auto' and videoMediaMap still harvests highest 1080p MP4", () => {
+  assert.equal(api.DEFAULT_CONFIG.videoQuality, "auto");
+  api.resetSessionState();
+  const r = api.filterGraphQLPayload(wrap([videoEntry("tweet-auto1", { restId: "auto1", variants: ALL() })]), { videoQuality: "auto" });
+  assert.equal(allVariants(r.filtered).length, 4);
+  assert.equal(r.mutated, false);
+  const info = api.videoMediaMap.get("auto1");
+  assert.equal(info.url, V.p1080.url); assert.equal(info.label, "1080p"); assert.equal(info.isGif, false);
+});
+test("__xgateSyncLayout short-circuits when document.hidden is true", () => {
+  let queries = 0; const listeners = {};
+  const docStub = { hidden: true, querySelectorAll: () => { queries++; return []; }, addEventListener: (t, fn) => { listeners[t] = fn; } };
+  const sb = loadInSandbox({ document: docStub });
+  assert.equal(typeof sb.__xgateSyncLayout, "function");
+  assert.equal(typeof listeners.visibilitychange, "function");
+  queries = 0;
+  assert.doesNotThrow(() => sb.__xgateSyncLayout());
+  assert.equal(queries, 0, "no DOM work while hidden");
+});
 test("HLS-only stream untouched even in highest mode", () => {
   api.resetSessionState();
   const r = api.filterGraphQLPayload(wrap([videoEntry("tweet-v5", { restId: "v5", variants: [V.hls] })]), { videoQuality: "highest" });

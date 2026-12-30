@@ -342,6 +342,23 @@ final class TelemetryAndSettingsTests: BaseIsolatedTestCase {
         XCTAssertEqual(restored.fleetJudgeURL, "https://api.typesafe.ai/v1/systemone")
     }
 
+    func testFreshSettingsDefaultsToAdaptiveVideoQuality() {
+        UserDefaults.standard.removeObject(forKey: "videoQuality")
+        XCTAssertEqual(FilterSettings().videoQuality, .auto)
+    }
+
+    func testTelemetryStoreBufferedLogFlushesCleanly() {
+        let store = TelemetryStore()
+        store.clearLocalLog()
+        let settings = loggingSettings()
+        store.log(makeTelemetryEvent(tweetID: "flush-1", decision: "organic_pass"), settings: settings)
+        XCTAssertEqual(store.summary.totalEvents, 1)
+        store.flushPendingWrites()
+        let fresh = TelemetryStore()
+        XCTAssertEqual(fresh.summary.totalEvents, 1)
+        XCTAssertTrue(fresh.allEventsSnapshot().contains(where: { $0.tweet_id == "flush-1" }))
+    }
+
     func testOrganicTweetFollowersDecoding() throws {
         let base = #"{"id":"ft1","handle":"gpuvoice","displayName":"GPU Voice","bio":"GPU engineering","text":"RDNA benchmarks in detail","isBlue":false,"isReply":false,"isRepost":false,"isQuote":false,"hasMedia":false,"hasCommunityNote":false,"likes":12,"views":300,"createdAt":"2026-01-01","url":"https://x.com/gpuvoice/status/ft1"}"#
         let withFollowers = base.replacingOccurrences(of: "\"url\":", with: "\"followers\":12500,\"url\":" )
@@ -433,6 +450,15 @@ final class AIBrainAndCuratorTests: BaseIsolatedTestCase {
         XCTAssertEqual(local.answers?["slop"]?.confidence ?? -1, 0.94, accuracy: 0.0001)
         XCTAssertEqual(local.usage?.upstream, "basal")
         XCTAssertEqual(local.usage?.latency_ms ?? -1, 24, accuracy: 0.0001)
+    }
+
+    func testAppleAICandidatePreGateSkipsThreadRepliesAndCalmPosts() {
+        func tweet(id: String, text: String, surface: String = "home", isReply: Bool = false) -> OrganicTweet {
+            OrganicTweet(id: id, handle: "example", displayName: "Example", bio: "", text: text, isBlue: false, isReply: isReply, isRepost: false, isQuote: false, hasMedia: false, hasCommunityNote: false, likes: 10, views: 100, createdAt: "2026-01-01", url: "https://x.com/example/status/\(id)", surface: surface)
+        }
+        XCTAssertFalse(SlopBrain.shouldRunAppleAI(on: tweet(id: "r1", text: "Adding detail to the thread above about the measurement.", surface: "tweet_detail", isReply: true)))
+        XCTAssertFalse(SlopBrain.shouldRunAppleAI(on: tweet(id: "c1", text: "A detailed look at GPU inference, training throughput, and model serving on real clusters.")))
+        XCTAssertTrue(SlopBrain.shouldRunAppleAI(on: tweet(id: "g1", text: "FREE GIVEAWAY! Reply to win a free prize, DM me for details https://t.co/abc123")))
     }
 
     func testCuratorOffAndFleetJudgeUseLocalEngine() async {
